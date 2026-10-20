@@ -63,6 +63,7 @@ async function lockProject(tx: Prisma.TransactionClient, projectId: number): Pro
  *               asserts the project belongs to the job (404 "Job not found."
  *               when it does not).
  * - `status`    one of `in_progress | on_hold | completed | cancelled`.
+ * - `type`      one of `issue | bug | improvement | feature | chore`.
  * - `q`         case-insensitive `title contains` (Postgres gets
  *               `mode: insensitive`, SQLite folds ASCII case natively).
  * - `limit`     page size, 1..200; values above 200 clamp to 200, default 50.
@@ -93,7 +94,7 @@ async function listTasks(request: Request, log: RequestLogContext) {
     if (!parsed.success) {
       throw new HttpError(400, "Invalid task list query.");
     }
-    const { limit: rawLimit, cursor: rawCursor, q, status, jobId } = parsed.data;
+    const { limit: rawLimit, cursor: rawCursor, q, status, type, jobId } = parsed.data;
 
     const rawProjectId = params.get("projectId");
     const hasProjectId = rawProjectId !== null && rawProjectId !== "";
@@ -156,6 +157,7 @@ async function listTasks(request: Request, log: RequestLogContext) {
       hasProjectId ? { projectId } : { project: { jobId, isArchived: false } },
     ];
     if (status) clauses.push({ status });
+    if (type) clauses.push({ type });
     if (q) clauses.push(textContains("title", q));
     if (cursor) clauses.push(keysetAfter(cursor, "updatedAt", true));
     const where = { AND: clauses } as unknown as Prisma.TaskWhereInput;
@@ -171,6 +173,7 @@ async function listTasks(request: Request, log: RequestLogContext) {
             title: true,
             description: true,
             status: true,
+            type: true,
             elapsedSeconds: true,
             startedAt: true,
             endedAt: true,
@@ -338,6 +341,7 @@ async function createTask(request: Request, log: RequestLogContext) {
               projectId: parsed.data.projectId,
               title: parsed.data.title,
               description: parsed.data.description,
+              type: parsed.data.type ?? "issue",
               isBreak: isBreakTask,
               status: isBreakTask
                 ? "in_progress"
@@ -425,7 +429,7 @@ async function actOnTask(request: Request, log: RequestLogContext) {
         throw new HttpError(404, "Task not found.");
       }
 
-      if (action !== "log-notes") {
+      if (action !== "log-notes" && action !== "set-type") {
         await lockProject(tx, task.projectId);
       }
 
@@ -447,6 +451,18 @@ async function actOnTask(request: Request, log: RequestLogContext) {
             "Task state changed concurrently. Refresh and retry.",
           );
         }
+        return tx.task.findUnique({ where: { id: task.id } });
+      }
+
+      // A type is a label, not a lifecycle state: it may change in any status and
+      // does not touch timers, so it deliberately skips the status guards and the
+      // TaskEvent trail (which records lifecycle transitions only).
+      if (action === "set-type") {
+        const type = parsed.data.type;
+        if (!type) {
+          throw new HttpError(400, "type is required when action is set-type.");
+        }
+        await tx.task.update({ where: { id: task.id }, data: { type } });
         return tx.task.findUnique({ where: { id: task.id } });
       }
 

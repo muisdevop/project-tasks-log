@@ -143,7 +143,12 @@ describe("TaskBoard create form", () => {
     await user.click(screen.getByRole("button", { name: "Create Task" }));
     await waitFor(() => expect(calls[0]?.init?.method).toBe("POST"));
     expect(calls[0]?.url).toBe("/api/tasks");
-    expect(bodyOf(calls[0])).toEqual({ projectId: PROJECT, title: "Ship it", description: "the details" });
+    expect(bodyOf(calls[0])).toEqual({
+      projectId: PROJECT,
+      title: "Ship it",
+      description: "the details",
+      type: "issue",
+    });
     await waitFor(() => expect(routerRefresh).toHaveBeenCalledTimes(1));
     expect((screen.getByRole("textbox", { name: /task title/i }) as HTMLInputElement).value).toBe("");
   });
@@ -239,6 +244,58 @@ describe("TaskBoard per-task actions", () => {
   });
 });
 
+describe("TaskBoard task types", () => {
+  it("posts the selected type and resets the form back to Issue", async () => {
+    const { calls } = stubFetch({ body: { task: { id: 50 } } });
+    const user = userEvent.setup();
+    renderBoard([]);
+    await user.type(screen.getByRole("textbox", { name: /task title/i }), "Crash on save");
+    await user.click(screen.getByRole("radio", { name: "Bug" }));
+    await user.click(screen.getByRole("button", { name: "Create Task" }));
+    await waitFor(() => expect(calls[0]?.init?.method).toBe("POST"));
+    expect(bodyOf(calls[0])).toEqual({
+      projectId: PROJECT,
+      title: "Crash on save",
+      description: "",
+      type: "bug",
+    });
+    await waitFor(() =>
+      expect((screen.getByRole("radio", { name: "Issue" }) as HTMLInputElement).checked).toBe(true),
+    );
+  });
+
+  it("re-labels a task through the badge with a set-type PATCH", async () => {
+    const { calls } = stubFetch({ body: { ok: true } });
+    const user = userEvent.setup();
+    renderBoard([makeTask({ id: 51, title: "Rename me" })]);
+    const badge = screen.getByRole("combobox", { name: "Change type for Rename me" }) as HTMLSelectElement;
+    expect(badge.value).toBe("issue");
+    await user.selectOptions(badge, "bug");
+    await waitFor(() => expect(calls[0]?.init?.method).toBe("PATCH"));
+    expect(calls[0]?.url).toBe("/api/tasks");
+    expect(bodyOf(calls[0])).toEqual({ taskId: 51, action: "set-type", type: "bug" });
+  });
+
+  it("filters through the paged contract by type alone, with no search term", async () => {
+    const { calls } = stubFetch({
+      body: { tasks: [makeTask({ id: 52, title: "A bug", type: "bug" })], nextCursor: null },
+    });
+    const user = userEvent.setup();
+    renderBoard([makeTask({ id: 53, title: "Server row" })]);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: /filter tasks by type/i }),
+      "bug",
+    );
+    await waitFor(() => expect(calls[0]?.url).toBeTruthy());
+    const u = new URL(String(calls[0]?.url), "http://localhost");
+    expect(u.searchParams.get("type")).toBe("bug");
+    expect(u.searchParams.get("q")).toBeNull();
+    expect(await screen.findByText("A bug")).toBeTruthy();
+    expect(screen.queryByText("Server row")).toBeNull();
+    expect(screen.getByText(/1 match · Bug/)).toBeTruthy();
+  });
+});
+
 describe("TaskBoard collapse state (BG-02)", () => {
   it("renders the server markup first, then applies what storage says", async () => {
     const task = makeTask({ id: 30, title: "Collapsible" });
@@ -299,7 +356,7 @@ describe("TaskBoard search (MF-05)", () => {
     renderBoard([makeTask({ id: 43, title: "Server row" })]);
     await user.type(screen.getByRole("searchbox", { name: /search tasks by title/i }), "nothing");
     await user.click(screen.getByRole("button", { name: "Search" }));
-    expect(await screen.findByText(/No tasks in this project match the search/)).toBeTruthy();
+    expect(await screen.findByText(/No tasks in this project match the filter/)).toBeTruthy();
   });
 
   it("walks the cursor with Load more and stops when the page ends", async () => {

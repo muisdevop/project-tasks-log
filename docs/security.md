@@ -60,6 +60,11 @@ accident.
 - **Revocation is per token** (`PATCH {"id":n,"revoke":true}` or
   `DELETE /api/tokens?id=n`, which stamps `revokedAt` and keeps the row for the
   audit trail). This is the path the session cookie never had.
+- The operator surface is **Settings → API Tokens** (`/settings/api-tokens`):
+  mint with a name, scope and optional expiry; the plaintext is revealed once;
+  the list shows Active / Expired / Revoked; revoke asks for confirmation. The
+  in-app agent connection guide lives at **Settings → MCP guide**
+  (`/settings/mcp`).
 - The token manager itself is **cookie-only** (`requireSessionAuth`): a token can
   never mint, list or revoke another token — presenting one there is a 403 plus a
   `token.mint_denied` event.

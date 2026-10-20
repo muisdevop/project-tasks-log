@@ -212,7 +212,7 @@ describe("mcp/server.mjs against the verified REST contract", () => {
       stubState.respond = { status: 200, json: { tasks: [] } };
       const ok = await client.send("tools/call", {
         name: "list_tasks",
-        arguments: { projectId: 7, status: "in_progress", limit: 10 },
+        arguments: { projectId: 7, status: "in_progress", type: "bug", limit: 10 },
       });
       collected.push(ok);
       expect(ok.result?.isError).toBe(false);
@@ -222,6 +222,7 @@ describe("mcp/server.mjs against the verified REST contract", () => {
       expect(req.path).toBe("/api/tasks");
       expect(req.query.projectId).toBe("7");
       expect(req.query.status).toBe("in_progress");
+      expect(req.query.type).toBe("bug");
       expect(req.query.limit).toBe("10");
       // (c) token travels in the header only.
       expect(req.headers.authorization).toBe(`Bearer ${FAKE_TOKEN}`);
@@ -281,6 +282,32 @@ describe("mcp/server.mjs against the verified REST contract", () => {
       expect(req.method).toBe("POST");
       expect(req.path).toBe("/api/tasks");
       expect(req.body).toEqual({ projectId: 1, title: "X" });
+    } finally {
+      client.close();
+    }
+  });
+
+  it("(b) update_task set-type needs a type locally and forwards it in the body", async () => {
+    resetStub();
+    const client = startServer({ ...baseEnv, GID_API_BASE_URL: stubUrl, GID_MCP_ALLOW_WRITES: "1" });
+    try {
+      await client.send("initialize");
+
+      const missing = await client.send("tools/call", {
+        name: "update_task",
+        arguments: { taskId: 42, action: "set-type" },
+      });
+      expect(missing.result?.isError).toBe(true);
+      expect(missing.result?.content?.[0]?.text).toMatch(/type/i);
+      expect(stubState.requests).toHaveLength(0);
+
+      stubState.respond = { status: 200, json: { task: { id: 42, type: "bug" } } };
+      const ok = await client.send("tools/call", {
+        name: "update_task",
+        arguments: { taskId: 42, action: "set-type", type: "bug" },
+      });
+      expect(ok.result?.isError).toBe(false);
+      expect(stubState.requests.at(-1)?.body).toEqual({ taskId: 42, action: "set-type", type: "bug" });
     } finally {
       client.close();
     }
@@ -361,8 +388,32 @@ describe("mcp/server.mjs against the verified REST contract", () => {
 
       // update_task carries the action enum and requires taskId + action.
       const upd = byName.update_task.inputSchema;
-      expect(upd.properties.action.enum).toEqual(["complete", "cancel", "resume", "hold", "log-notes"]);
+      expect(upd.properties.action.enum).toEqual([
+        "complete",
+        "cancel",
+        "resume",
+        "hold",
+        "log-notes",
+        "set-type",
+      ]);
+      expect(upd.properties.type.enum).toEqual(["issue", "bug", "improvement", "feature", "chore"]);
       expect(upd.required).toEqual(expect.arrayContaining(["taskId", "action"]));
+
+      // Task type is part of the list filter and the create payload too.
+      expect(byName.list_tasks.inputSchema.properties.type.enum).toEqual([
+        "issue",
+        "bug",
+        "improvement",
+        "feature",
+        "chore",
+      ]);
+      expect(byName.create_task.inputSchema.properties.type.enum).toEqual([
+        "issue",
+        "bug",
+        "improvement",
+        "feature",
+        "chore",
+      ]);
 
       // The endpoint meta cites the real method + path (no id-in-path PATCH).
       expect(byName.update_task._meta["gid-task-flow/endpoint"]).toBe("PATCH /api/tasks");

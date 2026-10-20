@@ -31,6 +31,11 @@ Task tracking
 - Subtasks per task, progress notes, completion output, cancellation reason.
 - Every state change is recorded as a `TaskEvent` row (`created`, `started`,
   `completed`, `cancelled`, `note`, ...).
+- GitHub-style task types: `issue` (default), `bug`, `improvement`, `feature`,
+  `chore`. The type is a label, independent of lifecycle status — it is chosen at
+  creation, re-labelled from the board badge in any status, and filters the paged
+  list (`GET /api/tasks?type=bug`). A type change does not touch the clock and
+  writes no lifecycle event.
 - Tasks are grouped by date on the board. Jobs and projects are never deleted
   (`isArchived` is a flag); the one task delete route is the opt-in hard delete
   `DELETE /api/tasks/:taskId?hard=true`, which refuses anything but a terminal
@@ -62,6 +67,11 @@ Interface
   engine and viewport (see *Testing* below), which is what found the tablet-only
   scrollable-region defect. Action buttons and accent text still use 700-weight
   gradients/tints, now with a gate behind them rather than a note.
+- Agent access: **Settings → API Tokens** (`/settings/api-tokens`) mints read-only
+  or read+write bearer tokens with an optional expiry, reveals the plaintext once,
+  and revokes per token; **Settings → MCP guide** (`/settings/mcp`) walks through
+  connecting an external agent to `mcp/server.mjs`, including the tool inventory
+  and the write-enable flags.
 
 ---
 
@@ -207,9 +217,9 @@ Full posture, rate-limit budgets, idempotency rules and residual risks:
 | `GET /api/stats` | dashboard aggregates | includes the `onHold` bucket |
 | `GET/POST /api/jobs`, `GET/PATCH /api/jobs/:jobId` | jobs + per-job schedule/break config | GET accepts `limit`, `cursor`, `q` |
 | `GET/POST /api/projects`, `GET/PATCH /api/projects/:projectId` | projects | `isArchived` is a flag, not a delete; GET accepts `limit`, `cursor`, `q`, `jobId` |
-| `GET /api/tasks` | board payload | `projectId` (or `jobId`); tasks arrive **with** their subtasks; optional `limit` (1..200, default 50), `cursor`, `q`, `status` — when `limit`/`cursor` are used the payload gains `nextCursor` (`null` on the last page) |
-| `POST /api/tasks` | create | `title`, `description?`, `projectId`, `isBreak?` |
-| `PATCH /api/tasks` | transition | `{taskId, action:"complete"\|"cancel"\|"resume"\|"hold"\|"log-notes", details?, notes?}` — no client-controlled time |
+| `GET /api/tasks` | board payload | `projectId` (or `jobId`); tasks arrive **with** their subtasks; optional `limit` (1..200, default 50), `cursor`, `q`, `status`, `type` — when `limit`/`cursor` are used the payload gains `nextCursor` (`null` on the last page) |
+| `POST /api/tasks` | create | `title`, `description?`, `projectId`, `type?` (`issue\|bug\|improvement\|feature\|chore`, default `issue`), `isBreak?` |
+| `PATCH /api/tasks` | transition or label | `{taskId, action:"complete"\|"cancel"\|"resume"\|"hold"\|"log-notes"\|"set-type", details?, notes?, type?}` — `set-type` relabels in any status; no client-controlled time |
 | `GET/POST/PATCH/DELETE /api/subtasks` | subtask CRUD | `?taskId=` / `?id=` |
 | `GET/POST/PATCH/DELETE /api/breaks` | break config per job | `?jobId=` / `?id=` |
 | `POST /api/breaks/log` | record a finished break | `{jobId, projectId?, name, startedAt}`; transactional |
@@ -223,8 +233,8 @@ The machine-readable contract is
 **[`docs/openapi.yaml`](docs/openapi.yaml)** — 21 paths / 42 operations, request
 schemas generated straight from the zod schemas in `src/lib/validators.ts`
 (`npm run docs:openapi`; freshness checked by `npm run docs:openapi:check`).
-Known gap: `/api/tokens` is **not** in that document yet, so the generated
-contract does not cover token minting.
+Token minting, listing and revocation are part of that document, so the contract
+covers every route the MCP server calls.
 
 ## Architecture
 
@@ -261,23 +271,28 @@ For an agent working on this repo, the reliable entry points are:
 
 - `AGENTS.md` — the build/test/docker gate that must pass before a commit, and
   the warning that this Next.js version differs from older training data.
-- `docs/openapi.yaml` — the request/response contract for the 17 documented
-  paths (not `/api/tokens` yet).
+- `docs/openapi.yaml` — the request/response contract for the 21 documented
+  paths, generated from the zod schemas.
+- `mcp/server.mjs` — a dependency-free stdio MCP server that exposes the REST
+  API to agents through a scoped token, read-only by default. Its full reference
+  is `mcp/README.md`; the app renders a connection guide at
+  **Settings → MCP guide** (`/settings/mcp`).
 - The invariant scripts: `npm run db:parity` (schema duplication),
   `npm run bundle:budget` (code splitting), `npm run docs:openapi:check`
   (contract freshness).
 
-For an external integration, API tokens are real and usable today: mint one with
-a browser session at `POST /api/tokens`, send it as `Authorization: Bearer gid_...`,
-scope it `read` unless writes are required, give it an `expiresAt`, and revoke it
-per token. Per-token rate limit is 120 requests/minute; `Idempotency-Key` is
-honoured by `POST /api/tokens` (a retried mint replays instead of creating a
-second token). Worked curl sequence: `docs/security.md` section 1.4.
+For an external integration, API tokens are real and usable today. Mint, list and
+revoke them in **Settings → API Tokens** (`/settings/api-tokens`), or with a
+browser session at `POST /api/tokens`. Send the token as
+`Authorization: Bearer gid_...`, scope it `read` unless writes are required, give
+it an `expiresAt`, and revoke it per token. Per-token rate limit is 120
+requests/minute; `Idempotency-Key` is honoured by `POST /api/tokens` (a retried
+mint replays instead of creating a second token). Worked curl sequence:
+`docs/security.md` section 1.4. The in-app MCP guide at `/settings/mcp` walks
+through connecting an agent end to end.
 
-Still not available: no token-management UI page (the route is API-only, no
-`src/app/**/page.tsx` links to it), no per-token route allow-list (a `write`
-token reaches every wired route), no bulk-import endpoint, and `/api/tokens` is
-missing from the OpenAPI document.
+Still not available: no per-token route allow-list (a `write` token reaches every
+wired route) and no bulk-import endpoint.
 
 ## Security posture (honest)
 

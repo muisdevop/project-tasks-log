@@ -446,12 +446,12 @@ export function Sidebar({ username, open = true }: SidebarProps) {
           <Link
             href="/settings"
             className={`group flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition-all ${
-              pathname === "/settings"
+              pathname.startsWith("/settings")
                 ? "bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/30"
                 : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
             }`}
           >
-            <SettingsIcon className={`h-5 w-5 transition-colors ${pathname === "/settings" ? "text-emerald-400" : "text-slate-400 group-hover:text-slate-300"}`} />
+            <SettingsIcon className={`h-5 w-5 transition-colors ${pathname.startsWith("/settings") ? "text-emerald-400" : "text-slate-400 group-hover:text-slate-300"}`} />
             Settings
           </Link>
         </div>

@@ -312,6 +312,8 @@ const PAGE_ROUTES = [
   "/jobs",
   "/projects",
   "/settings",
+  "/settings/api-tokens",
+  "/settings/mcp",
   "/admin",
   "/export",
   `/projects/{projectId}/tasks`,

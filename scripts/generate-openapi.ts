@@ -420,7 +420,7 @@ const paths: Record<string, unknown> = {
       description:
         "Elapsed seconds for in-progress tasks are recomputed against the job's business " +
         "hours on every request, so the value can move without any write. MF-05: `q`, " +
-        "`status`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` " +
+        "`status`, `type`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` " +
         "the response is the un-paged `{ tasks }` array (ordering `updatedAt desc, id desc` " +
         "when paged). Source: src/app/api/tasks/route.ts.",
       parameters: [
@@ -450,6 +450,16 @@ const paths: Record<string, unknown> = {
             type: "string",
             enum: ["in_progress", "on_hold", "completed", "cancelled"],
           },
+        },
+        {
+          name: "type",
+          in: "query",
+          required: false,
+          schema: {
+            type: "string",
+            enum: ["issue", "bug", "improvement", "feature", "chore"],
+          },
+          description: "Work classification; independent of lifecycle `status`.",
         },
         paramRef("Q"),
         paramRef("Limit"),
@@ -493,11 +503,13 @@ const paths: Record<string, unknown> = {
     },
     patch: {
       tags: ["Tasks"],
-      summary: "Drive a task lifecycle action",
+      summary: "Drive a task action (lifecycle or set-type)",
       description:
         "Worked time is always computed server-side from business hours — `elapsedSeconds` is " +
         "deliberately not accepted from clients (SEC-05). Transitions are checked inside a " +
-        "transaction so concurrent actions cannot double-count or resurrect a task (ST-01).",
+        "transaction so concurrent actions cannot double-count or resurrect a task (ST-01). " +
+        "`action: \"set-type\"` (with `type`) is a label change allowed in any status; it " +
+        "touches no timers and writes no lifecycle event.",
       requestBody: requiredBody(REF("TaskActionInput")),
       responses: {
         "200": OK_RESPONSE("Updated task.", {
@@ -1547,6 +1559,7 @@ const components = {
         cancellationReason: { type: "string", nullable: true },
         logNotes: { type: "string", nullable: true },
         isBreak: { type: "boolean" },
+        type: { type: "string", enum: ["issue", "bug", "improvement", "feature", "chore"] },
         createdAt: dateTimes,
         updatedAt: dateTimes,
         project: {
@@ -1570,7 +1583,7 @@ const components = {
           },
         },
       },
-      required: ["id", "projectId", "title", "status", "startedAt", "elapsedSeconds", "isBreak"],
+      required: ["id", "projectId", "title", "status", "startedAt", "elapsedSeconds", "isBreak", "type"],
     },
 
     ExportTaskEvent: {
@@ -1703,6 +1716,11 @@ const components = {
         title: { type: "string" },
         description: { type: "string", nullable: true },
         status: { type: "string", enum: ["in_progress", "on_hold", "completed", "cancelled"] },
+        type: {
+          type: "string",
+          enum: ["issue", "bug", "improvement", "feature", "chore"],
+          description: "Work classification; defaults to `issue` on create.",
+        },
         startedAt: dateTimes,
         endedAt: { type: "string", format: "date-time", nullable: true },
         elapsedSeconds: { type: "integer", description: "Business-hours seconds; server-computed (SEC-05)." },
@@ -1714,7 +1732,7 @@ const components = {
         updatedAt: dateTimes,
         subtasks: { type: "array", items: REF("SubTask") },
       },
-      required: ["id", "projectId", "title", "status", "startedAt", "elapsedSeconds"],
+      required: ["id", "projectId", "title", "status", "type", "startedAt", "elapsedSeconds"],
     },
 
     SubTask: {

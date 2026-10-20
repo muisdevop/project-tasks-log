@@ -40,6 +40,8 @@ const ROUTES: { label: string; path: string }[] = [
   { label: "jobs", path: "/jobs" },
   { label: "export", path: "/export" },
   { label: "settings", path: "/settings" },
+  { label: "api tokens", path: "/settings/api-tokens" },
+  { label: "mcp guide", path: "/settings/mcp" },
   { label: "admin", path: "/admin" },
 ];
 

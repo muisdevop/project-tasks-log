@@ -49,7 +49,7 @@ const mockedPrisma = vi.mocked(prisma, { deep: true });
  * stub typed only as the select would be rejected by the mocked client.
  */
 type TaskRow = ExportTaskRecord &
-  Pick<Task, "projectId" | "isBreak" | "createdAt" | "updatedAt">;
+  Pick<Task, "projectId" | "isBreak" | "type" | "createdAt" | "updatedAt">;
 
 type AttendanceRow = ExportAttendanceRecord & Pick<JobAttendance, "createdAt" | "updatedAt">;
 
@@ -67,6 +67,7 @@ function makeTaskRecord(overrides: Partial<TaskRow> = {}): TaskRow {
     cancellationReason: null,
     logNotes: null,
     isBreak: false,
+    type: "issue",
     createdAt: new Date(2026, 2, 30, 9, 0, 0),
     updatedAt: new Date(2026, 2, 30, 17, 0, 0),
     project: { id: 10, name: "Alpha", job: { id: 100, name: "Client A" } },

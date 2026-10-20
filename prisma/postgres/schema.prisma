@@ -13,6 +13,14 @@ enum TaskStatus {
   cancelled
 }
 
+enum TaskType {
+  issue
+  bug
+  improvement
+  feature
+  chore
+}
+
 enum TaskEventType {
   created
   completed
@@ -81,6 +89,8 @@ model Task {
   updatedAt          DateTime @updatedAt
   // Marks prayer/lockout break tasks so breaks listing does not rely on title suffixes (FL-05)
   isBreak            Boolean    @default(false)
+  // Work classification (GitHub-style label); independent of the lifecycle status above
+  type               TaskType   @default(issue)
   project            Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
   events             TaskEvent[]
   subtasks           SubTask[]

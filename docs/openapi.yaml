@@ -501,7 +501,7 @@ paths:
       tags:
         - "Tasks"
       summary: "List tasks with live elapsed time"
-      description: "Elapsed seconds for in-progress tasks are recomputed against the job's business hours on every request, so the value can move without any write. MF-05: `q`, `status`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` the response is the un-paged `{ tasks }` array (ordering `updatedAt desc, id desc` when paged). Source: src/app/api/tasks/route.ts."
+      description: "Elapsed seconds for in-progress tasks are recomputed against the job's business hours on every request, so the value can move without any write. MF-05: `q`, `status`, `type`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` the response is the un-paged `{ tasks }` array (ordering `updatedAt desc, id desc` when paged). Source: src/app/api/tasks/route.ts."
       parameters:
         - name: "projectId"
           in: "query"
@@ -527,6 +527,18 @@ paths:
               - "on_hold"
               - "completed"
               - "cancelled"
+        - name: "type"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "issue"
+              - "bug"
+              - "improvement"
+              - "feature"
+              - "chore"
+          description: "Work classification; independent of lifecycle `status`."
         - "$ref": "#/components/parameters/Q"
         - "$ref": "#/components/parameters/Limit"
         - "$ref": "#/components/parameters/Cursor"
@@ -618,8 +630,8 @@ paths:
     patch:
       tags:
         - "Tasks"
-      summary: "Drive a task lifecycle action"
-      description: "Worked time is always computed server-side from business hours — `elapsedSeconds` is deliberately not accepted from clients (SEC-05). Transitions are checked inside a transaction so concurrent actions cannot double-count or resurrect a task (ST-01)."
+      summary: "Drive a task action (lifecycle or set-type)"
+      description: "Worked time is always computed server-side from business hours — `elapsedSeconds` is deliberately not accepted from clients (SEC-05). Transitions are checked inside a transaction so concurrent actions cannot double-count or resurrect a task (ST-01). `action: \"set-type\"` (with `type`) is a label change allowed in any status; it touches no timers and writes no lifecycle event."
       requestBody:
         required: true
         content:
@@ -2167,6 +2179,14 @@ components:
         description:
           type: "string"
           maxLength: 2000
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
         startedAt:
           type: "string"
           format: "date-time"
@@ -2192,6 +2212,15 @@ components:
             - "resume"
             - "hold"
             - "log-notes"
+            - "set-type"
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
         details:
           type: "string"
           maxLength: 10000
@@ -2780,6 +2809,14 @@ components:
           nullable: true
         isBreak:
           type: "boolean"
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
         createdAt:
           type: "string"
           format: "date-time"
@@ -2823,6 +2860,7 @@ components:
         - "startedAt"
         - "elapsedSeconds"
         - "isBreak"
+        - "type"
     ExportTaskEvent:
       type: "object"
       description: "Raw `TaskEvent` row (no hard-delete snapshot stripping here — this is the backup)."
@@ -3065,6 +3103,15 @@ components:
             - "on_hold"
             - "completed"
             - "cancelled"
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
+          description: "Work classification; defaults to `issue` on create."
         startedAt:
           type: "string"
           format: "date-time"
@@ -3104,6 +3151,7 @@ components:
         - "projectId"
         - "title"
         - "status"
+        - "type"
         - "startedAt"
         - "elapsedSeconds"
     SubTask:

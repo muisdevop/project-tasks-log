@@ -1128,6 +1128,26 @@ found real defects in the layer nothing had tested yet. Entries below are tagged
 with the re-audit ids (RA-xx) recorded in sheet 12 of the audit workbook.
 
 ### Added
+- GitHub-style task types, a browser API-token manager, and an in-app MCP guide.
+  `Task.type` is a new enum — `issue` (default), `bug`, `improvement`, `feature`,
+  `chore` — carried by both Prisma schemas and both migration sets, accepted by
+  `taskCreateSchema` and `taskActionSchema` (`set-type`) and by
+  `GET /api/tasks?type=`, exposed in the OpenAPI document and the MCP tool models,
+  and surfaced on the board as a create selector, a per-row badge that re-labels a
+  task in any status, and a type filter on the paged list. The type is deliberately
+  orthogonal to the lifecycle: changing it on a completed task leaves status,
+  elapsed seconds and `TaskEvent` history untouched, proven in
+  `tests/integration/task-lifecycle.test.ts`. Settings → API Tokens
+  (`/settings/api-tokens`) is the browser counterpart to the token API: it mints
+  read-only or read+write tokens with an optional expiry, shows the plaintext once
+  with a copy action, lists each token as Active/Expired/Revoked with last-used
+  metadata, and revokes a single token after an inline confirmation. Settings → MCP
+  guide (`/settings/mcp`) walks an operator through creating a token and wiring
+  `mcp/server.mjs` into an agent, with the read/write tool inventory, the
+  write-enable flags, security limits and troubleshooting. Both pages are in the
+  axe route matrix (`tests/e2e/accessibility.spec.ts`) and scanned clean in a real
+  Chromium browser; README, `docs/security.md` and `mcp/README.md` now point at the
+  two screens instead of describing them.
 - React component-level tests (OPEN-01). `vitest.config.ts` now declares two
   projects instead of one environment: `node` for the lib and route-handler
   suite, which keeps running against real Prisma in production `NODE_ENV`, and
