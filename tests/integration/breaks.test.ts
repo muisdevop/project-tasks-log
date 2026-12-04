@@ -115,6 +115,29 @@ describe("/api/breaks CRUD", () => {
     expect((await breaksDelete(apiRequest("/api/breaks?id=1"))).status).toBe(401);
   });
 
+  // PAR-08: the tie-break used to be `name`, and text ordering is collation-dependent —
+  // SQLite compares BINARY, so "Tea" sorts before "apple", while a PostgreSQL database on
+  // an `en_US.utf8` locale folds case and sorts "apple" first. The list now breaks ties on
+  // `id`, an integer on both providers. The uppercase name is inserted *last* so this
+  // assertion can only pass on id order: on the old SQLite collation order it flips.
+  it("orders same-instant break types by id, not by collation (PAR-08)", async () => {
+    await authed();
+    const sameInstant = at(12, 0);
+    const apple = await prisma.breakType.create({
+      data: { jobId: jobA, name: "apple", type: "other", createdAt: sameInstant },
+    });
+    const tea = await prisma.breakType.create({
+      data: { jobId: jobA, name: "Tea", type: "other", createdAt: sameInstant },
+    });
+
+    const res = await breaksGet(apiRequest(`/api/breaks?jobId=${jobA}`));
+    expect(res.status).toBe(200);
+    const rows = (await jsonOf(res)).breaks as Array<{ id: number }>;
+    const positionOf = (id: number) => rows.findIndex((row) => row.id === id);
+    expect(positionOf(apple.id)).toBeGreaterThanOrEqual(0);
+    expect(positionOf(tea.id)).toBe(positionOf(apple.id) + 1);
+  });
+
   it("validates payloads (missing name, oversized duration, bad jobId)", async () => {
     await authed();
     let res = await breaksPost(
@@ -291,6 +314,45 @@ describe("/api/breaks/log", () => {
     res = await logPost(apiRequest("/api/breaks/log", { method: "POST", body: logBody({ jobId: jobNoProject }) }));
     expect(res.status).toBe(404);
     expect((await jsonOf(res)).error).toContain("no project");
+  });
+
+  // FL-H's boundary, which the sanity test above never touched: it only tried one hour
+  // ahead, so the two-minute tolerance itself — the band whose rejection message used to
+  // say "too old to log" — was untested either way. A clock inside it logs, and the row it
+  // logs holds no negative seconds and no end before its start.
+  it("logs a break whose client clock is inside the two-minute future tolerance", async () => {
+    await authed();
+    for (const offsetMs of [-90_000, 90_000]) {
+      const startedAt = new Date(at(12, 0).getTime() + offsetMs);
+      const res = await logPost(
+        apiRequest("/api/breaks/log", {
+          method: "POST",
+          body: logBody({ name: `Skew ${offsetMs}`, startedAt: startedAt.toISOString() }),
+        }),
+      );
+      const body = await jsonOf(res);
+      expect(res.status, `offset ${offsetMs}ms`).toBe(201);
+      expect(body.error).toBeUndefined();
+      expect(body.task.elapsedSeconds).toBeGreaterThanOrEqual(0);
+      expect(new Date(body.task.endedAt).getTime()).toBeGreaterThanOrEqual(
+        new Date(body.task.startedAt).getTime(),
+      );
+      // A future start has worked no time at all, so the label floors rather than
+      // showing the negative the raw difference would have produced.
+      if (offsetMs > 0) expect(body.task.description).toBe("Break duration: 00:00:00");
+    }
+
+    const outside = await logPost(
+      apiRequest("/api/breaks/log", {
+        method: "POST",
+        body: logBody({
+          name: "Skew outside",
+          startedAt: new Date(at(12, 0).getTime() + 3 * 60_000).toISOString(),
+        }),
+      }),
+    );
+    expect(outside.status).toBe(400);
+    expect((await jsonOf(outside)).error).toBe("Break start time cannot be in the future.");
   });
 
   it("logs one completed break task in the right project, banking the active task", async () => {

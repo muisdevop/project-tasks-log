@@ -207,6 +207,58 @@ describe("creation rules", () => {
   });
 });
 
+describe("task types", () => {
+  it("defaults to issue and persists a supplied type", async () => {
+    const project = await newProject();
+    const plain = (await jsonOf(await createTask(project, "Plain"))).task;
+    expect(plain.type).toBe("issue");
+    const bug = (await jsonOf(await createTask(project, "Broken", { type: "bug" }))).task;
+    expect(bug.type).toBe("bug");
+    const stored = await prisma.task.findUnique({ where: { id: bug.id as number } });
+    expect(stored!.type).toBe("bug");
+  });
+
+  it("filters the listing by type", async () => {
+    const project = await newProject();
+    const bug = (await jsonOf(await createTask(project, "Bug one", { type: "bug" }))).task;
+    await createTask(project, "Chore one", { type: "chore" });
+
+    await issueAuthCookie(prisma);
+    const res = await tasksGet(apiRequest(`/api/tasks?projectId=${project}&type=bug`));
+    expect(res.status).toBe(200);
+    const tasks = (await jsonOf(res)).tasks as Array<{ id: number; type: string }>;
+    expect(tasks.map((t) => t.id)).toEqual([bug.id as number]);
+    expect(tasks[0].type).toBe("bug");
+  });
+
+  it("set-type relabels a finished task without banking time or writing an event", async () => {
+    const { taskId } = await seededTask();
+    vi.setSystemTime(at(11, 30));
+    expect((await patchTask({ taskId, action: "complete", details: "done" })).status).toBe(200);
+    const before = await prisma.task.findUnique({ where: { id: taskId } });
+    const eventsBefore = await prisma.taskEvent.count({ where: { taskId } });
+
+    const res = await patchTask({ taskId, action: "set-type", type: "feature" });
+    expect(res.status).toBe(200);
+    expect((await jsonOf(res)).task.type).toBe("feature");
+
+    const after = await prisma.task.findUnique({ where: { id: taskId } });
+    expect(after!.status).toBe("completed");
+    expect(after!.elapsedSeconds).toBe(before!.elapsedSeconds);
+    expect(after!.endedAt?.getTime()).toBe(before!.endedAt?.getTime());
+    expect(await prisma.taskEvent.count({ where: { taskId } })).toBe(eventsBefore);
+  });
+
+  it("rejects an unknown type on create and a set-type without a type", async () => {
+    const project = await newProject();
+    expect((await createTask(project, "Epic", { type: "epic" })).status).toBe(400);
+
+    const { taskId } = await seededTask();
+    expect((await patchTask({ taskId, action: "set-type", type: "epic" })).status).toBe(400);
+    expect((await patchTask({ taskId, action: "set-type" })).status).toBe(400);
+  });
+});
+
 describe("state machine transitions and elapsed time", () => {
   it("hold banks business time, resume restarts the clock, complete adds only the new segment (no double billing)", async () => {
     const { taskId: id } = await seededTask();

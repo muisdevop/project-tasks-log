@@ -1,7 +1,13 @@
 # GID Task Flow
 
 A **single-user** task and time tracker: jobs contain projects, projects contain
-tasks, and every task records real worked time against the job's business hours.
+tasks, and every task records real worked time, counted against the job's business
+hours. When a task would otherwise bank **nothing** — no business seconds since its
+current segment started — the engine banks the wall-clock span instead, so a night shift
+does not read as a lost session; once a task has banked business seconds, a later
+out-of-hours increment adds zero rather than falling back to the wall clock. That rule
+lives in `src/lib/task-lifecycle.ts` (the `active && computed === 0` branch), pinned by
+`tests/task-lifecycle.test.ts`.
 Subtasks, break scheduling, progress notes and printable activity reports round
 it out. Built with Next.js 16 (App Router), TypeScript, Prisma 7 and Tailwind CSS v4.
 
@@ -25,6 +31,11 @@ Task tracking
 - Subtasks per task, progress notes, completion output, cancellation reason.
 - Every state change is recorded as a `TaskEvent` row (`created`, `started`,
   `completed`, `cancelled`, `note`, ...).
+- GitHub-style task types: `issue` (default), `bug`, `improvement`, `feature`,
+  `chore`. The type is a label, independent of lifecycle status — it is chosen at
+  creation, re-labelled from the board badge in any status, and filters the paged
+  list (`GET /api/tasks?type=bug`). A type change does not touch the clock and
+  writes no lifecycle event.
 - Tasks are grouped by date on the board. Jobs and projects are never deleted
   (`isArchived` is a flag); the one task delete route is the opt-in hard delete
   `DELETE /api/tasks/:taskId?hard=true`, which refuses anything but a terminal
@@ -52,16 +63,28 @@ Interface
 - Mobile and tablet: the sidebar becomes an off-canvas drawer with a hamburger,
   skip link, backdrop, Escape/route-change close and scroll lock; wide dashboard
   tables switch to stacked label/value cards below `md`.
-- Contrast is a manual review item, not an automated gate: action buttons and
-  accent text use 700-weight gradients/tints. There is no axe/pa11y CI job.
+- Contrast is checked, not assumed: axe-core runs in the browser matrix at every
+  engine and viewport (see *Testing* below), which is what found the tablet-only
+  scrollable-region defect. Action buttons and accent text still use 700-weight
+  gradients/tints, now with a gate behind them rather than a note.
+- Agent access: **Settings → API Tokens** (`/settings/api-tokens`) mints read-only
+  or read+write bearer tokens with an optional expiry, reveals the plaintext once,
+  and revokes per token; **Settings → MCP guide** (`/settings/mcp`) walks through
+  connecting an external agent to `mcp/server.mjs`, including the tool inventory
+  and the write-enable flags.
 
 ---
 
 ## Requirements
 
-- Node.js 20 — the Dockerfile pins `node:20-alpine3.20` (with digest) and CI runs
-  `node-version: "20"`. No `engines` field exists in `package.json`, so other
-  versions are untested rather than blocked.
+- Node.js `>=22.12.0` — declared in `package.json`'s `engines` and enforced at install
+  time by `.npmrc` (`engine-strict=true`). The floor is not a preference: the PDF export
+  in `src/lib/pdf-render.ts` needs `puppeteer`, and `puppeteer@25.13.0` — the only line
+  whose dependency tree carries no advisory — declares `engines.node >=22.12.0`. The
+  Dockerfile pins `node:22-alpine3.23` (with digest; the build transcript reports
+  `v22.23.3`) and CI runs `node-version: "22"`. Before this field existed, a
+  devDependency whose own `engines` excluded the shipped runtime installed with a warning
+  and then died inside CI's test worker — see RA-09 in the CHANGELOG.
 - SQLite 3 (default, zero setup) **or** PostgreSQL — `docker-compose.yml` and
   `docker-compose.prod.yml` both pin `postgres:16-alpine`.
 - A Chromium/Chrome binary only if you want PDF instead of HTML export.
@@ -93,29 +116,36 @@ Every row is a real entry in `package.json` `scripts`.
 | `npm run dev` | `next dev` |
 | `npm run build` | `next build` (production build) |
 | `npm start` | `next start` on the built server |
-| `npm test` | `lint` + `typecheck` + `vitest run` — the full local gate |
-| `npm run lint` | `eslint` |
+| `npm test` | `db:client:check` + `db:parity` + `db:parity:migrations` + `docs:openapi:check` + `lint` + `typecheck` + `vitest run` — the full local gate |
+| `npm run lint` | `eslint --max-warnings=0` — a warning fails the chain, so "0 warnings" is a measured claim rather than one read off an exit code (RA-37) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run test:unit` | `vitest run --exclude tests/integration/**` |
 | `npm run test:integration` | `vitest run tests/integration` (route handlers + temp SQLite) |
 | `npm run test:coverage` | `vitest run --coverage` (v8, thresholds in `vitest.config.ts`) |
 | `npm run test:e2e` | `playwright test` — 3 engines x 3 viewports against a real `next dev` |
+| `npm run test:e2e:repeat` | `playwright test --repeat-each=5` — run a suspected flake five times locally (CI retries once, so a flake can hide there and nowhere else) |
 | `npm run test:e2e:install` | `playwright install --with-deps chromium webkit firefox` |
 | `npm run bundle:budget` | `node scripts/measure-bundle.mjs` — per-route First Load JS + budget gate |
 | `npm run db:migrate` / `db:migrate:sqlite` | `prisma migrate dev` on `prisma/schema.sqlite.prisma` |
-| `npm run db:migrate:postgres` | `prisma migrate deploy` on `prisma/postgres/schema.prisma` |
+| `npm run db:migrate:postgres` | `prisma migrate deploy --config prisma/postgres/migrate.config.mjs` — the `--config` is not decoration: the root `prisma.config.ts` pins `migrations.path` to the SQLite directory, and without it the command fails `P3019` on a real Postgres database (RA-20) |
 | `npm run db:migrate:dev:postgres` | `prisma migrate dev` on the Postgres schema (authoring) |
 | `npm run db:generate` / `db:generate:sqlite` | client generation, SQLite schema |
 | `npm run db:generate:postgres` | client generation, Postgres schema |
 | `npm run db:migrate:sqlite-to-postgres` | `tsx scripts/migrate-sqlite-to-postgres.ts` data move |
 | `npm run db:seed` | `tsx prisma/seed.ts` demo data |
 | `npm run db:parity` | `node scripts/check-schema-parity.mjs` — fails if the two Prisma schemas drift |
+| `npm run db:parity:migrations` | `node scripts/check-migration-parity.mjs` — fails if the two *migration sets* seed different tables, if a constant default is written as an unquoted bracket token without a later repair migration (PAR-02, PAR-03), or if a partial unique index is missing from either set, differs between them, or is created without first resolving the rows the old race produced (PAR-04, PAR-09) |
+| `npm run smoke:container -- <baseUrl>` | `node scripts/container-smoke.mjs` — 28 functional checks against a *running* container (`APP_USERNAME`/`APP_PASSWORD`, `REQUIRE_PDF=1` to demand a real PDF) |
+| `npm run db:backup` | `tsx scripts/backup.ts` — labelled snapshot of the active provider (`docs/backup-restore.md`) |
+| `npm run db:restore` | `tsx scripts/restore.ts` — verifies and restores one of those snapshots |
 | `npm run password:hash -- "pw"` | `tsx scripts/hash-password.ts`, bcrypt cost 12, for `APP_PASSWORD_HASH` |
 | `npm run docs:openapi` | regenerate `docs/openapi.yaml` from the zod schemas |
 | `npm run docs:openapi:check` | fail if the committed OpenAPI file is stale (CI) |
 
-Not present in `package.json`: `postinstall`, `db:backup`, `db:restore`,
-`test:watch`, `format`. Do not script against them.
+Not present in `package.json`: `postinstall`, `test:watch`, `format`. Do not
+script against them. (`db:backup` and `db:restore` *do* exist — they were added
+by the MF-06 backup tooling; this note used to claim they did not, which the
+2026-10-09 re-audit caught by diffing the note against `package.json`.)
 
 ## Configuration
 
@@ -131,7 +161,7 @@ There are no NextAuth variables — NextAuth is not a dependency; sessions are
 | `DATABASE_URL_SQLITE` | `file:./dev.db` | entrypoint / prisma | used when `DATABASE_URL` is unset |
 | `DATABASE_URL_POSTGRES` | local postgres | entrypoint / prisma | used when `DATABASE_URL` is unset |
 | `PRISMA_SCHEMA_PATH` | unset | entrypoint, prisma | tells the runtime which schema the generated client came from |
-| `DB_QUERY_TIMEOUT_MS` | built-in default | query-timeout helper (see `docs/CONTRIBUTING.md`, in flight as of `9a46388`) | overrides the default query timeout, clamped to a sane range |
+| `DB_QUERY_TIMEOUT_MS` | `8000` | `src/lib/db-resilience.ts` (`withQueryTimeout`) | per-query timeout; clamped to 500..30000 |
 | `SESSION_SECRET` | — | `src/lib/session.ts`, `src/proxy.ts`, `src/lib/startup-checks.ts` | required, >= 16 chars, not a known default; production refuses to boot otherwise |
 | `APP_USERNAME` | `admin` | `src/lib/auth.ts` | login name |
 | `APP_PASSWORD_HASH` | — | `src/lib/auth.ts` | preferred credential (bcrypt cost 12) |
@@ -140,6 +170,17 @@ There are no NextAuth variables — NextAuth is not a dependency; sessions are
 | `PUPPETEER_EXECUTABLE_PATH` | auto-detected | `src/lib/pdf-render.ts` | Chromium used for PDF export; unset means HTML fallback |
 | `DEV_ALLOWED_ORIGINS` | localhost | `next.config.ts` | comma-separated extra origins for `allowedDevOrigins` (dev/LAN only) |
 | `NEXT_DIST_DIR` | `.next` | `next.config.ts` | build/cache dir; the Playwright matrix sets `.next-e2e` |
+| `GID_BACKUP_DIR` | `<db dir or cwd>/backups` (so `/data/backups` in the image) | `scripts/backup.ts`, `scripts/restore.ts` | snapshot location; the default keeps backups on the persistent volume, not the container's writable layer |
+| `PG_DUMP_PATH` | `pg_dump` on `PATH` | `scripts/backup.ts` | absolute-path override for the Postgres dump binary |
+| `PSQL_PATH` | `psql` on `PATH` | `scripts/restore.ts` | absolute-path override for `psql` — Postgres restores run through `psql -f`, not `pg_restore` |
+
+The last three are read inside the backup scripts, which take an injected `env`
+object (`env.GID_BACKUP_DIR`, `requireTool(env, "pg_dump", "PG_DUMP_PATH")`,
+`env.PSQL_PATH`) instead of spelling `process.env.<NAME>`, so the grep above does
+not find them on its own — they were missing from this table until the 2026-10-09
+re-audit. `PATH_ENV_KEYS` in `scripts/backup.ts` also whitelists
+`PG_RESTORE_PATH` for redaction, but nothing calls `pg_restore`, so that name is
+deliberately not documented as a knob.
 | `PORT` | `3000` | `next start`, container | `HOSTNAME` is pinned to `0.0.0.0` in the Dockerfile because Docker otherwise injects the container name |
 
 ## Authentication and access model
@@ -176,9 +217,9 @@ Full posture, rate-limit budgets, idempotency rules and residual risks:
 | `GET /api/stats` | dashboard aggregates | includes the `onHold` bucket |
 | `GET/POST /api/jobs`, `GET/PATCH /api/jobs/:jobId` | jobs + per-job schedule/break config | GET accepts `limit`, `cursor`, `q` |
 | `GET/POST /api/projects`, `GET/PATCH /api/projects/:projectId` | projects | `isArchived` is a flag, not a delete; GET accepts `limit`, `cursor`, `q`, `jobId` |
-| `GET /api/tasks` | board payload | `projectId` (or `jobId`); tasks arrive **with** their subtasks; optional `limit` (1..200, default 50), `cursor`, `q`, `status` — when `limit`/`cursor` are used the payload gains `nextCursor` (`null` on the last page) |
-| `POST /api/tasks` | create | `title`, `description?`, `projectId`, `isBreak?` |
-| `PATCH /api/tasks` | transition | `{taskId, action:"complete"\|"cancel"\|"resume"\|"hold"\|"log-notes", details?, notes?}` — no client-controlled time |
+| `GET /api/tasks` | board payload | `projectId` (or `jobId`); tasks arrive **with** their subtasks; optional `limit` (1..200, default 50), `cursor`, `q`, `status`, `type` — when `limit`/`cursor` are used the payload gains `nextCursor` (`null` on the last page) |
+| `POST /api/tasks` | create | `title`, `description?`, `projectId`, `type?` (`issue\|bug\|improvement\|feature\|chore`, default `issue`), `isBreak?` |
+| `PATCH /api/tasks` | transition or label | `{taskId, action:"complete"\|"cancel"\|"resume"\|"hold"\|"log-notes"\|"set-type", details?, notes?, type?}` — `set-type` relabels in any status; no client-controlled time |
 | `GET/POST/PATCH/DELETE /api/subtasks` | subtask CRUD | `?taskId=` / `?id=` |
 | `GET/POST/PATCH/DELETE /api/breaks` | break config per job | `?jobId=` / `?id=` |
 | `POST /api/breaks/log` | record a finished break | `{jobId, projectId?, name, startedAt}`; transactional |
@@ -192,8 +233,8 @@ The machine-readable contract is
 **[`docs/openapi.yaml`](docs/openapi.yaml)** — 21 paths / 42 operations, request
 schemas generated straight from the zod schemas in `src/lib/validators.ts`
 (`npm run docs:openapi`; freshness checked by `npm run docs:openapi:check`).
-Known gap: `/api/tokens` is **not** in that document yet, so the generated
-contract does not cover token minting.
+Token minting, listing and revocation are part of that document, so the contract
+covers every route the MCP server calls.
 
 ## Architecture
 
@@ -230,23 +271,28 @@ For an agent working on this repo, the reliable entry points are:
 
 - `AGENTS.md` — the build/test/docker gate that must pass before a commit, and
   the warning that this Next.js version differs from older training data.
-- `docs/openapi.yaml` — the request/response contract for the 17 documented
-  paths (not `/api/tokens` yet).
+- `docs/openapi.yaml` — the request/response contract for the 21 documented
+  paths, generated from the zod schemas.
+- `mcp/server.mjs` — a dependency-free stdio MCP server that exposes the REST
+  API to agents through a scoped token, read-only by default. Its full reference
+  is `mcp/README.md`; the app renders a connection guide at
+  **Settings → MCP guide** (`/settings/mcp`).
 - The invariant scripts: `npm run db:parity` (schema duplication),
   `npm run bundle:budget` (code splitting), `npm run docs:openapi:check`
   (contract freshness).
 
-For an external integration, API tokens are real and usable today: mint one with
-a browser session at `POST /api/tokens`, send it as `Authorization: Bearer gid_...`,
-scope it `read` unless writes are required, give it an `expiresAt`, and revoke it
-per token. Per-token rate limit is 120 requests/minute; `Idempotency-Key` is
-honoured by `POST /api/tokens` (a retried mint replays instead of creating a
-second token). Worked curl sequence: `docs/security.md` section 1.4.
+For an external integration, API tokens are real and usable today. Mint, list and
+revoke them in **Settings → API Tokens** (`/settings/api-tokens`), or with a
+browser session at `POST /api/tokens`. Send the token as
+`Authorization: Bearer gid_...`, scope it `read` unless writes are required, give
+it an `expiresAt`, and revoke it per token. Per-token rate limit is 120
+requests/minute; `Idempotency-Key` is honoured by `POST /api/tokens` (a retried
+mint replays instead of creating a second token). Worked curl sequence:
+`docs/security.md` section 1.4. The in-app MCP guide at `/settings/mcp` walks
+through connecting an agent end to end.
 
-Still not available: no token-management UI page (the route is API-only, no
-`src/app/**/page.tsx` links to it), no per-token route allow-list (a `write`
-token reaches every wired route), no bulk-import endpoint, and `/api/tokens` is
-missing from the OpenAPI document.
+Still not available: no per-token route allow-list (a `write` token reaches every
+wired route) and no bulk-import endpoint.
 
 ## Security posture (honest)
 
@@ -275,12 +321,24 @@ missing from the OpenAPI document.
 
 ## Testing
 
-- `npm test` chains lint + typecheck + vitest, so "green" cannot mean
-  "tests pass while lint errors".
+- `npm test` chains the Prisma-client precheck, both parity checks, the OpenAPI
+  freshness check, lint, typecheck and vitest, so "green" cannot mean "the tests
+  pass while the generated client is stale, the two schemas have drifted, the
+  contract document no longer matches the routes, or lint errors".
 - Unit tests (`tests/unit/`) cover the pure domain layer: transitions,
   business-hours arithmetic, validators, redirect safety, rich-text extraction,
   startup checks, sessions, api tokens, idempotency, rate limiting, security
   events, stats cache, export helpers/HTML/PDF stubs.
+- Component tests (`tests/unit/components/`) render the interactive board
+  components in jsdom with Testing Library queries — no server, so a fetch is
+  whatever the test stubs. They cover what the browser matrix cannot assert
+  cheaply: the modal dialog contract (`role="dialog"`, `aria-modal`, Escape,
+  focus moves in and back out, Tab stays inside), every control having a real
+  accessible name, subtask fetch/toggle/delete round-trips, per-row busy state,
+  and the paginated board's params and cursor. `vitest.config.ts` runs them as a
+  second project pinned to `NODE_ENV=development`, because `React.act` is absent
+  from a production React build and the `node` project must keep exercising
+  production code paths.
 - Integration tests (`tests/integration/`) import the real route handlers and run
   them against a throwaway SQLite file: auth, api tokens, task state machine and
   races, break logging (including rollback), subtasks, attendance, stats,
@@ -298,9 +356,21 @@ missing from the OpenAPI document.
   reclaims that port from a leftover `next` process before wiping the file, and
   shuts its own server down. It is deliberately not Playwright's `webServer`
   option, because `webServer` boots before `globalSetup` and cannot seed first.
-- Not covered today: the production Puppeteer->Chromium PDF byte path in CI (the
-  matrix asserts the download is non-empty, which is the HTML fallback in dev),
-  pixel-level visual regression baselines, and automated accessibility checks.
+- `npm run smoke:container` is the container gate: it logs into a *running*
+  image and walks the real contracts — task lifecycle with server-side timing,
+  `Idempotency-Key` replay, break dedupe, stats, export, a PDF produced by the
+  image's own Alpine Chromium (`REQUIRE_PDF=1`), token mint/scope/revocation, the
+  hard-delete guard, admin event paging, logout. CI runs it against both
+  providers after the health check. It exists because unit, integration and
+  browser tests all passed over a container-only PDF failure (audit AR-06).
+- `tests/e2e/accessibility.spec.ts` runs axe-core in each of those engines and
+  viewports: seven routes in their default state, plus the drawer open at 375px
+  and the tab-sequence behaviour of the disclosure itself. It is injected from
+  `node_modules/axe-core/axe.js`, so no extra dependency enters the tree.
+- Not covered today: pixel-level visual regression baselines (the matrix checks
+  geometry and console hygiene, not screenshot diffs). The jsdom component scans
+  cannot judge colour contrast or landmarks — those need a real layout, which is
+  why the browser gate above exists.
 
 ## Docker and Coolify
 
@@ -310,7 +380,7 @@ missing from the OpenAPI document.
 SESSION_SECRET="$(openssl rand -hex 32)"
 APP_PASSWORD_HASH="$(npm run password:hash -- 'your-password')"
 
-docker build -t gid-task-flow .
+npm run docker:build -- gid-task-flow    # docker build --load + verifies the tag landed
 docker run --rm -p 3000:3000 -v stl-data:/data \
   -e SESSION_SECRET -e APP_PASSWORD_HASH gid-task-flow        # SQLite volume at /data
 
@@ -331,6 +401,13 @@ DB_PROVIDER=postgres docker compose -f docker-compose.prod.yml --profile postgre
   installs Chromium from the Alpine package for PDF export, and runs
   `prisma generate` + `migrate deploy` only when the schema/migration hash
   changes (`docker-entrypoint.sh`).
+- Use `npm run docker:build` instead of a bare `docker build`. On a
+  buildx/docker-container driver (Docker Desktop's default) `docker build -t …`
+  exits 0 and writes only to the build cache — the tag never reaches the local
+  image store, so the `docker run` that follows boots an older image and reports
+  a green that belongs to old code. The script passes `--load` and then fails
+  with `IMAGE_STALE` if the tag it was given predates the build it just ran
+  (RA-21).
 - Coolify renames containers (`<name>-<random suffix>`), so nothing may hardcode
   a service DNS name: the database host always comes from `DATABASE_URL` /
   `DATABASE_URL_POSTGRES`, never from a fixed container name.
@@ -343,13 +420,15 @@ DB_PROVIDER=postgres docker compose -f docker-compose.prod.yml --profile postgre
 
 - Contribution rules, the branch/PR convention and the tagging/release
   procedure: [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md).
-- Release history: [`CHANGELOG.md`](CHANGELOG.md). Tags: none exist yet — the
-  first annotated tag is the maintainer's step and is spelled out in
-  `docs/CONTRIBUTING.md`.
+- Release history: [`CHANGELOG.md`](CHANGELOG.md). Check `git tag -l` for what
+  has actually shipped; `v0.2.0` is the annotated tag for this audit
+  remediation campaign, and per `docs/CONTRIBUTING.md` a tag is only ever
+  created after CI is green at that exact commit.
 - `AGENTS.md` states the definition of done, and `.github/workflows/ci.yml`
   enforces lint, typecheck, tests, coverage, build, bundle budget, schema
-  parity, OpenAPI freshness, the image build, and a container boot + login smoke
-  against **both** SQLite and Postgres. CI only runs once the work is pushed to
+  parity, OpenAPI freshness, compose-file parsing, the image build, and a
+  container boot plus `npm run smoke:container` against **both** SQLite and
+  Postgres. CI only runs once the work is pushed to
   GitHub — the workflow exists in-tree, and unpushed commits are unverified by it.
 
 Known limitations

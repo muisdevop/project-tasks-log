@@ -49,6 +49,7 @@ const NO_STORE_HEADERS = {
 const RAW_TASK_SELECT = {
   ...TASK_SELECT,
   isBreak: true,
+  type: true,
   projectId: true,
   createdAt: true,
   updatedAt: true,

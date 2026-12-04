@@ -46,6 +46,7 @@ async function getTasksWithElapsed(projectId: number) {
       title: true,
       description: true,
       status: true,
+      type: true,
       elapsedSeconds: true,
       startedAt: true,
       endedAt: true,

@@ -41,6 +41,18 @@ import {
 
 const OUTPUT_PATH = resolve(process.cwd(), "docs/openapi.yaml");
 
+/**
+ * PM-02: the contract version is read from `package.json`, never typed here, so a
+ * release bump cannot leave `docs/openapi.yaml` describing the previous build.
+ * `npm run docs:openapi:check` then fails if the committed document was generated
+ * before the version changed.
+ */
+const APP_VERSION: string = (
+  JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as {
+    version: string;
+  }
+).version;
+
 /** Convert a zod schema into an OpenAPI 3.1 JSON Schema object. */
 function jsonSchema(schema: z.ZodType): Record<string, unknown> {
   const produced = z.toJSONSchema(schema, { target: "openapi-3.1" }) as Record<string, unknown>;
@@ -408,7 +420,7 @@ const paths: Record<string, unknown> = {
       description:
         "Elapsed seconds for in-progress tasks are recomputed against the job's business " +
         "hours on every request, so the value can move without any write. MF-05: `q`, " +
-        "`status`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` " +
+        "`status`, `type`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` " +
         "the response is the un-paged `{ tasks }` array (ordering `updatedAt desc, id desc` " +
         "when paged). Source: src/app/api/tasks/route.ts.",
       parameters: [
@@ -438,6 +450,16 @@ const paths: Record<string, unknown> = {
             type: "string",
             enum: ["in_progress", "on_hold", "completed", "cancelled"],
           },
+        },
+        {
+          name: "type",
+          in: "query",
+          required: false,
+          schema: {
+            type: "string",
+            enum: ["issue", "bug", "improvement", "feature", "chore"],
+          },
+          description: "Work classification; independent of lifecycle `status`.",
         },
         paramRef("Q"),
         paramRef("Limit"),
@@ -481,11 +503,13 @@ const paths: Record<string, unknown> = {
     },
     patch: {
       tags: ["Tasks"],
-      summary: "Drive a task lifecycle action",
+      summary: "Drive a task action (lifecycle or set-type)",
       description:
         "Worked time is always computed server-side from business hours — `elapsedSeconds` is " +
         "deliberately not accepted from clients (SEC-05). Transitions are checked inside a " +
-        "transaction so concurrent actions cannot double-count or resurrect a task (ST-01).",
+        "transaction so concurrent actions cannot double-count or resurrect a task (ST-01). " +
+        "`action: \"set-type\"` (with `type`) is a label change allowed in any status; it " +
+        "touches no timers and writes no lifecycle event.",
       requestBody: requiredBody(REF("TaskActionInput")),
       responses: {
         "200": OK_RESPONSE("Updated task.", {
@@ -783,9 +807,11 @@ const paths: Record<string, unknown> = {
       tags: ["Attendance"],
       summary: "Check in",
       description:
-        "Rejected when an open visit already exists for the job; the check and the write happen " +
-        "in one transaction (FL-04). Idempotent via `Idempotency-Key` (check-in only — check-out " +
-        "is not wrapped).",
+        "Rejected when an open visit already exists for the job. FL-04 checked that inside one " +
+        "transaction; PAR-04 made it a database invariant, so the second open row is refused by " +
+        "the partial unique index `JobAttendance_one_open_check_in` (present in both migration " +
+        "sets) and the route answers with the same 409 either way. Idempotent via " +
+        "`Idempotency-Key` (check-in only — check-out is not wrapped).",
       parameters: [paramRef("IdempotencyKey")],
       requestBody: requiredBody(REF("AttendanceInput")),
       responses: {
@@ -1533,6 +1559,7 @@ const components = {
         cancellationReason: { type: "string", nullable: true },
         logNotes: { type: "string", nullable: true },
         isBreak: { type: "boolean" },
+        type: { type: "string", enum: ["issue", "bug", "improvement", "feature", "chore"] },
         createdAt: dateTimes,
         updatedAt: dateTimes,
         project: {
@@ -1556,7 +1583,7 @@ const components = {
           },
         },
       },
-      required: ["id", "projectId", "title", "status", "startedAt", "elapsedSeconds", "isBreak"],
+      required: ["id", "projectId", "title", "status", "startedAt", "elapsedSeconds", "isBreak", "type"],
     },
 
     ExportTaskEvent: {
@@ -1689,6 +1716,11 @@ const components = {
         title: { type: "string" },
         description: { type: "string", nullable: true },
         status: { type: "string", enum: ["in_progress", "on_hold", "completed", "cancelled"] },
+        type: {
+          type: "string",
+          enum: ["issue", "bug", "improvement", "feature", "chore"],
+          description: "Work classification; defaults to `issue` on create.",
+        },
         startedAt: dateTimes,
         endedAt: { type: "string", format: "date-time", nullable: true },
         elapsedSeconds: { type: "integer", description: "Business-hours seconds; server-computed (SEC-05)." },
@@ -1700,7 +1732,7 @@ const components = {
         updatedAt: dateTimes,
         subtasks: { type: "array", items: REF("SubTask") },
       },
-      required: ["id", "projectId", "title", "status", "startedAt", "elapsedSeconds"],
+      required: ["id", "projectId", "title", "status", "type", "startedAt", "elapsedSeconds"],
     },
 
     SubTask: {
@@ -1845,7 +1877,7 @@ const document = {
   openapi: "3.1.0",
   info: {
     title: "GID Task Flow API",
-    version: "0.1.0",
+    version: APP_VERSION,
     description:
       "REST contract for GID Task Flow, a single-user task and time-tracking app. " +
       "Request bodies are generated from the zod schemas in `src/lib/validators.ts`; response " +

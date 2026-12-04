@@ -41,12 +41,18 @@ so keep write tokens only where you actually mean to write.
 
 ## Creating a scoped token
 
-In the app: **Settings → API tokens** (or `POST /api/tokens` with the browser
-session cookie). Body `{ name, scope: "read" | "write", expiresAt? }`. The
-plaintext (`gid_` + 40 hex) is returned **once** in the create response and is
-never stored or listed again — only its SHA-256 digest is kept. Revoke via
-`PATCH`/`DELETE /api/tokens` (cookie-session only). Mint a `read` token for this
-server's default mode; mint a `write` token only for the opted-in write mode.
+In the app: **Settings → API Tokens** (`/settings/api-tokens`) mints, lists and
+revokes tokens, and is the only place the plaintext is shown. The app also
+renders a connection guide for this server at **Settings → MCP guide**
+(`/settings/mcp`), with copyable client config, the tool inventory and
+troubleshooting.
+
+Scripted alternative: `POST /api/tokens` with the browser session cookie. Body
+`{ name, scope: "read" | "write", expiresAt? }`. The plaintext (`gid_` + 40 hex)
+is returned **once** in the create response and is never stored or listed again
+— only its SHA-256 digest is kept. Revoke via `PATCH`/`DELETE /api/tokens`
+(cookie-session only). Mint a `read` token for this server's default mode; mint
+a `write` token only for the opted-in write mode.
 
 ## Wire protocol
 
@@ -68,7 +74,7 @@ last page); default page size 50, max 200.
 | `get_job` | `GET /api/jobs/{jobId}` | `jobId` | |
 | `list_projects` | `GET /api/projects` | — | `q/jobId/limit/cursor`. |
 | `get_project` | `GET /api/projects/{projectId}` | `projectId` | |
-| `list_tasks` | `GET /api/tasks` | `projectId` **or** `jobId` | 400 without either; `status/q/limit/cursor`. |
+| `list_tasks` | `GET /api/tasks` | `projectId` **or** `jobId` | 400 without either; `status/type/q/limit/cursor`. |
 | `list_subtasks` | `GET /api/subtasks` | `taskId` | `q/isCompleted/limit/cursor`. |
 | `list_break_types` | `GET /api/breaks` | `jobId` | Returns configured break **types**; `q/limit/cursor` are ignored by the route. |
 | `list_attendance` | `GET /api/attendance` | `jobId` | No `limit/cursor` → today's single row; with them → newest-first page. Date window uses `from`/`to` (YYYY-MM-DD). |
@@ -82,8 +88,8 @@ an `Idempotency-Key`).
 
 | Tool | Method + path | Body / query | Notes |
 | --- | --- | --- | --- |
-| `create_task` | `POST /api/tasks` | `{projectId, title, description?, isBreak?}` | |
-| `update_task` | `PATCH /api/tasks` | `{taskId, action, details?, notes?}` | `action` ∈ `complete\|cancel\|resume\|hold\|log-notes`. **The id is in the body, not the path.** `details` → completionOutput/cancellationReason; `notes` → appended by `log-notes`. Elapsed time is computed server-side. |
+| `create_task` | `POST /api/tasks` | `{projectId, title, description?, type?, isBreak?}` | `type` ∈ `issue\|bug\|improvement\|feature\|chore`, default `issue`. |
+| `update_task` | `PATCH /api/tasks` | `{taskId, action, type?, details?, notes?}` | `action` ∈ `complete\|cancel\|resume\|hold\|log-notes\|set-type`. **The id is in the body, not the path.** `details` → completionOutput/cancellationReason; `notes` → appended by `log-notes`; `set-type` (with `type`) relabels in any status. Elapsed time is computed server-side. |
 | `hard_delete_task` | `DELETE /api/tasks/{taskId}?hard=true` | path `taskId`, query `hard=true`, arg `confirm:"hard-delete"` | **Destructive/irreversible.** Refused before any HTTP call without `confirm`. Running/on-hold tasks or those with unfinished subtasks return 409. |
 | `create_job` | `POST /api/jobs` | `{name, description?}` | Schedule defaults set server-side. |
 | `update_job` | `PATCH /api/jobs/{jobId}` | `{name?, workStart?, workEnd?, workDays?}` | `workStart`/`workEnd` are `HH:MM`; `workDays` ints 1–7. |

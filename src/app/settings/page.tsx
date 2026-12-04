@@ -2,7 +2,7 @@ import { SidebarLayout } from "@/components/sidebar";
 import { PasswordChangeForm } from "@/components/password-change-form";
 import { UserProfileForm } from "@/components/user-profile-form";
 import { ReportTitleOptionsManager } from "@/components/report-title-options-manager";
-import { PageHeader } from "@/components/ui/card";
+import { PageHeader, Card } from "@/components/ui/card";
 import { StatusBanner } from "@/components/ui/status-banner";
 import { prisma } from "@/lib/prisma";
 import { ensureSettingsRow } from "@/lib/auth";
@@ -54,6 +54,49 @@ export default async function SettingsPage() {
 
           {/* Password Change */}
           <PasswordChangeForm />
+
+          <Card className="p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-violet-500 to-purple-600 text-white shadow-lg">
+                  <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M15 7a3 3 0 11-6 0 3 3 0 016 0zM12 10v10m-4 0h8m-8-4h8"
+                    />
+                  </svg>
+                </div>
+                <div>
+                  <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+                    API Tokens &amp; agent access
+                  </h2>
+                  <p className="mt-1 max-w-md text-sm text-muted dark:text-zinc-400">
+                    Scoped, revocable credentials for the MCP server, scripts and other agents.
+                    Read-only is the default; the plaintext is shown once at creation.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/settings/api-tokens"
+                  className="inline-flex items-center gap-1 rounded-xl bg-linear-to-r from-violet-600 to-purple-700 px-4 py-2 text-sm font-medium text-white shadow-md shadow-violet-500/30 transition-all hover:shadow-lg hover:shadow-violet-500/40"
+                >
+                  Manage tokens
+                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </Link>
+                <Link
+                  href="/settings/mcp"
+                  className="inline-flex items-center gap-1 rounded-xl border border-zinc-300/70 bg-white/60 px-4 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-white dark:border-zinc-600/60 dark:bg-zinc-800/60 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                >
+                  MCP guide
+                </Link>
+              </div>
+            </div>
+          </Card>
 
           <StatusBanner tone="info">
             <span className="font-semibold">Work Schedule &amp; Breaks</span>

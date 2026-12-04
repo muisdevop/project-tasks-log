@@ -113,7 +113,21 @@ function buildPuppeteerMock() {
             setContent: async (html: string) => {
               mockPuppeteerState.lastHtml = html;
             },
-            pdf: async () => new Uint8Array(Buffer.from("%PDF-1.4 mocked")),
+            // PF-02: the route now pipes Chromium's print stream straight to the
+            // response, so the stand-in hands back a chunked stream (three parts of
+            // a fake %PDF) instead of one finished buffer. A test can therefore see
+            // whether the route buffered the body or passed the chunks through.
+            createPDFStream: async () => {
+              const parts = ["%PDF-1.4 ", "mocked ", "document"];
+              return new ReadableStream<Uint8Array>({
+                start(controller) {
+                  for (const part of parts) {
+                    controller.enqueue(new Uint8Array(Buffer.from(part)));
+                  }
+                  controller.close();
+                },
+              });
+            },
           }),
           close: async () => undefined,
         };
@@ -142,6 +156,20 @@ export type TestDbContext = {
   dbFile: string;
   databaseUrl: string;
 };
+
+/**
+ * Schema objects a Prisma schema cannot express exist only in the migration sets,
+ * and `db push` — which is how these tests build their database — never reads
+ * migrations. Today that is one file: the PAR-04 partial unique index
+ * `JobAttendance_one_open_check_in`. Applying it here means the suite is run under
+ * the same constraint a real deployment has; skip it and the duplicate-open-check-in
+ * tests would be asserting a rule the test database does not enforce.
+ * `npm run db:parity:migrations` (rule C) requires the same statement to be present
+ * in both provider sets, so the file named here cannot silently disappear.
+ */
+const RAW_SQL_OBJECT_MIGRATIONS = [
+  "prisma/migrations/20261010180500_attendance_one_open_check_in/migration.sql",
+];
 
 /**
  * Creates an isolated SQLite file under the OS temp dir, points every DB
@@ -185,6 +213,17 @@ export async function setupTestDatabase(
       timeout: 180_000,
     },
   );
+
+  for (const file of RAW_SQL_OBJECT_MIGRATIONS) {
+    // Prisma 7 removed `db execute --url`: the datasource comes from prisma.config.ts,
+    // which reads DATABASE_URL — and dotenv does not overwrite the value set above.
+    execSync(`npx prisma db execute --file "${file}"`, {
+      cwd: REPO_ROOT,
+      env: { ...process.env, DATABASE_URL: databaseUrl },
+      stdio: "pipe",
+      timeout: 120_000,
+    });
+  }
 
   return { tempDir, dbFile, databaseUrl };
 }

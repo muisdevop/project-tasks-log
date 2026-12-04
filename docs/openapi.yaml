@@ -3,7 +3,7 @@
 openapi: "3.1.0"
 info:
   title: "GID Task Flow API"
-  version: "0.1.0"
+  version: "0.2.0"
   description: "REST contract for GID Task Flow, a single-user task and time-tracking app. Request bodies are generated from the zod schemas in `src/lib/validators.ts`; response shapes mirror the routes' actual payloads. All endpoints except `/api/health` and `/api/auth/login` require one of two credentials: the `stl_session` session cookie, or an `Authorization: Bearer gid_<40 hex>` API token (AI-02, scoped `read`/`write`; mutating routes need `write`, and `/api/tokens` plus `/api/admin/events` are cookie-only and answer 403 to any Bearer). MF-05 list vocabulary: `GET /api/jobs`, `/api/projects`, `/api/tasks`, `/api/subtasks` and `/api/attendance` share the optional `q`/`limit`/`cursor` query parameters — sending `limit` and/or `cursor` opts the response into the paged shape with `nextCursor`; without them responses are unchanged. `GET /api/admin/events` is always paged with the same vocabulary plus its own filters. AI-03: the POSTs on jobs/projects/tasks/breaks/breaks-log/attendance/tokens accept an `Idempotency-Key` request header for safe agent retries (see the parameter). MF-04: wrapped routes stamp an `X-Request-Id` response header and log one structured `api.request` line per call — include it in bug reports. Note: generated object schemas show `additionalProperties: false`, but the routes use zod's default object behaviour, which ignores unknown keys instead of rejecting them. This file is generated — do not edit by hand; run `npm run docs:openapi`."
   license:
     name: "MIT"
@@ -501,7 +501,7 @@ paths:
       tags:
         - "Tasks"
       summary: "List tasks with live elapsed time"
-      description: "Elapsed seconds for in-progress tasks are recomputed against the job's business hours on every request, so the value can move without any write. MF-05: `q`, `status`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` the response is the un-paged `{ tasks }` array (ordering `updatedAt desc, id desc` when paged). Source: src/app/api/tasks/route.ts."
+      description: "Elapsed seconds for in-progress tasks are recomputed against the job's business hours on every request, so the value can move without any write. MF-05: `q`, `status`, `type`, `limit` and `cursor` are server-side; with neither `limit` nor `cursor` the response is the un-paged `{ tasks }` array (ordering `updatedAt desc, id desc` when paged). Source: src/app/api/tasks/route.ts."
       parameters:
         - name: "projectId"
           in: "query"
@@ -527,6 +527,18 @@ paths:
               - "on_hold"
               - "completed"
               - "cancelled"
+        - name: "type"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+            enum:
+              - "issue"
+              - "bug"
+              - "improvement"
+              - "feature"
+              - "chore"
+          description: "Work classification; independent of lifecycle `status`."
         - "$ref": "#/components/parameters/Q"
         - "$ref": "#/components/parameters/Limit"
         - "$ref": "#/components/parameters/Cursor"
@@ -618,8 +630,8 @@ paths:
     patch:
       tags:
         - "Tasks"
-      summary: "Drive a task lifecycle action"
-      description: "Worked time is always computed server-side from business hours — `elapsedSeconds` is deliberately not accepted from clients (SEC-05). Transitions are checked inside a transaction so concurrent actions cannot double-count or resurrect a task (ST-01)."
+      summary: "Drive a task action (lifecycle or set-type)"
+      description: "Worked time is always computed server-side from business hours — `elapsedSeconds` is deliberately not accepted from clients (SEC-05). Transitions are checked inside a transaction so concurrent actions cannot double-count or resurrect a task (ST-01). `action: \"set-type\"` (with `type`) is a label change allowed in any status; it touches no timers and writes no lifecycle event."
       requestBody:
         required: true
         content:
@@ -1200,7 +1212,7 @@ paths:
       tags:
         - "Attendance"
       summary: "Check in"
-      description: "Rejected when an open visit already exists for the job; the check and the write happen in one transaction (FL-04). Idempotent via `Idempotency-Key` (check-in only — check-out is not wrapped)."
+      description: "Rejected when an open visit already exists for the job. FL-04 checked that inside one transaction; PAR-04 made it a database invariant, so the second open row is refused by the partial unique index `JobAttendance_one_open_check_in` (present in both migration sets) and the route answers with the same 409 either way. Idempotent via `Idempotency-Key` (check-in only — check-out is not wrapped)."
       parameters:
         - "$ref": "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -2167,10 +2179,18 @@ components:
         description:
           type: "string"
           maxLength: 2000
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
         startedAt:
           type: "string"
           format: "date-time"
-          pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
         isBreak:
           type: "boolean"
       required:
@@ -2192,6 +2212,15 @@ components:
             - "resume"
             - "hold"
             - "log-notes"
+            - "set-type"
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
         details:
           type: "string"
           maxLength: 10000
@@ -2234,7 +2263,7 @@ components:
             - type: "string"
               maxLength: 255
               format: "email"
-              pattern: "^(?!\\.)(?!.*\\.\\.)([A-Za-z0-9_'+\\-\\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              pattern: "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
         title:
           type: "string"
           maxLength: 120
@@ -2315,7 +2344,7 @@ components:
         startedAt:
           type: "string"
           format: "date-time"
-          pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
       required:
         - "jobId"
         - "name"
@@ -2388,7 +2417,7 @@ components:
           anyOf:
             - type: "string"
               format: "date-time"
-              pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              pattern: "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             - type: "null"
       required:
         - "name"
@@ -2780,6 +2809,14 @@ components:
           nullable: true
         isBreak:
           type: "boolean"
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
         createdAt:
           type: "string"
           format: "date-time"
@@ -2823,6 +2860,7 @@ components:
         - "startedAt"
         - "elapsedSeconds"
         - "isBreak"
+        - "type"
     ExportTaskEvent:
       type: "object"
       description: "Raw `TaskEvent` row (no hard-delete snapshot stripping here — this is the backup)."
@@ -3065,6 +3103,15 @@ components:
             - "on_hold"
             - "completed"
             - "cancelled"
+        type:
+          type: "string"
+          enum:
+            - "issue"
+            - "bug"
+            - "improvement"
+            - "feature"
+            - "chore"
+          description: "Work classification; defaults to `issue` on create."
         startedAt:
           type: "string"
           format: "date-time"
@@ -3104,6 +3151,7 @@ components:
         - "projectId"
         - "title"
         - "status"
+        - "type"
         - "startedAt"
         - "elapsedSeconds"
     SubTask:

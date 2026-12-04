@@ -94,6 +94,9 @@ function listParams(extra = {}) {
   };
 }
 
+/** GitHub-style work classification shared by the task tools (mirrors TaskType). */
+const TASK_TYPES = ["issue", "bug", "improvement", "feature", "chore"];
+
 /* ------------------------------------------------------------------ *
  * Endpoint map — every entry cites the route file it was read from.
  * A tool declares: method, path (with `:param` placeholders), which params
@@ -144,13 +147,14 @@ export const READ_TOOLS = [
   {
     name: "list_tasks",
     description:
-      "List tasks. GET /api/tasks REQUIRES projectId OR jobId (400 without either). Supports status/q/limit/cursor. There is no includeBreaks filter; break rows appear as tasks with isBreak in their payload.",
+      "List tasks. GET /api/tasks REQUIRES projectId OR jobId (400 without either). Supports status/type/q/limit/cursor. There is no includeBreaks filter; break rows appear as tasks with isBreak in their payload.",
     method: "GET",
     path: "/api/tasks",
     params: listParams({
       projectId: I("Project id to list tasks for (required unless jobId is set)."),
       jobId: I("Job id; lists every task across that job's non-archived projects."),
       status: E(["in_progress", "on_hold", "completed", "cancelled"], "Task status filter."),
+      type: E(TASK_TYPES, "Work classification filter (independent of status)."),
     }),
   },
   {
@@ -218,7 +222,8 @@ export const READ_TOOLS = [
 export const WRITE_TOOLS = [
   {
     name: "create_task",
-    description: "Create a task and start its timer (or on_hold if another is running). POST /api/tasks.",
+    description:
+      "Create a task and start its timer (or on_hold if another is running). POST /api/tasks. `type` classifies the work and defaults to `issue`.",
     method: "POST",
     path: "/api/tasks",
     write: true,
@@ -226,6 +231,7 @@ export const WRITE_TOOLS = [
       projectId: I("Project to file the task under.", true),
       title: S("Task title (1-200 chars). A trailing ' break' marks it as a break.", true),
       description: S("Optional description (max 2000)."),
+      type: E(TASK_TYPES, "Work classification; defaults to issue."),
       isBreak: B("Explicit break flag; authoritative over the title suffix."),
       idempotencyKey: idem(),
     },
@@ -233,13 +239,18 @@ export const WRITE_TOOLS = [
   {
     name: "update_task",
     description:
-      "Lifecycle transition for a task. PATCH /api/tasks (the id lives in the BODY, not the path). action: complete|cancel|resume|hold|log-notes. `details` is stored as completionOutput (complete) or cancellationReason (cancel); `notes` is appended by log-notes. Elapsed time is always computed server-side.",
+      "Act on a task. PATCH /api/tasks (the id lives in the BODY, not the path). action: complete|cancel|resume|hold|log-notes|set-type. `details` is stored as completionOutput (complete) or cancellationReason (cancel); `notes` is appended by log-notes; `type` (with action set-type) relabels a task in any status. Elapsed time is always computed server-side.",
     method: "PATCH",
     path: "/api/tasks",
     write: true,
     params: {
       taskId: I("Task id.", true),
-      action: E(["complete", "cancel", "resume", "hold", "log-notes"], "Which transition to run.", true),
+      action: E(
+        ["complete", "cancel", "resume", "hold", "log-notes", "set-type"],
+        "Which action to run.",
+        true,
+      ),
+      type: E(TASK_TYPES, "New work classification (required when action is set-type)."),
       details: S("Completion output (complete) or cancellation reason (cancel)."),
       notes: S("Note text to append (log-notes)."),
       idempotencyKey: idem(),
@@ -534,6 +545,11 @@ export function buildRequest(tool, args, context) {
 
   const unknown = Object.keys(args).filter((key) => !(key in tool.params));
   if (unknown.length > 0) errors.push(`Unknown parameter(s): ${unknown.join(", ")}.`);
+  // JSON Schema cannot express "required only when action is set-type"; catch it
+  // here so the refusal is local and the API sees no half-specified action.
+  if (tool.name === "update_task" && clean.action === "set-type" && !clean.type) {
+    errors.push('Parameter "type" is required when action is "set-type".');
+  }
   if (errors.length > 0) return { errors };
 
   // Destructive gate (AI-03): refuse before ever touching the network.

@@ -10,6 +10,16 @@ import { TaskActionModal } from "./task-action-modal";
 import { LogNotesModal } from "./log-notes-modal";
 import { SubTasks, type SubTask } from "./subtasks";
 import { SectionCard } from "@/components/ui/card";
+import { StatusBanner } from "@/components/ui/status-banner";
+import {
+  DEFAULT_TASK_TYPE,
+  TASK_TYPE_BADGE_CLASSES,
+  TASK_TYPE_HINTS,
+  TASK_TYPE_LABELS,
+  TASK_TYPES,
+  normalizeTaskType,
+  type TaskType,
+} from "@/lib/task-types";
 
 function formatDateTime(dateString: string): string {
   return new Date(dateString).toLocaleString();
@@ -20,6 +30,8 @@ type Task = {
   title: string;
   description: string | null;
   status: "in_progress" | "on_hold" | "completed" | "cancelled";
+  /** Optional so the board still renders payloads captured before TaskType existed. */
+  type?: TaskType;
   elapsedSeconds: number;
   startedAt: string;
   endedAt: string | null;
@@ -34,12 +46,15 @@ const TASK_PAGE_SIZE = 50;
 
 type TaskBrowse = { tasks: Task[]; nextCursor: string | null };
 
+type BrowseFilters = { term: string; type: TaskType | "all" };
+
 /** Keyed busy flag for the create form; task operations key themselves by task id. */
 const CREATE_KEY = "create";
 
 export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task[] }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [createType, setCreateType] = useState<TaskType>(DEFAULT_TASK_TYPE);
   const [modalAction, setModalAction] = useState<{ type: "complete" | "cancel"; taskId: number } | null>(null);
   const [logNotesTask, setLogNotesTask] = useState<{ taskId: number; notes: string } | null>(null);
   const [logNotesError, setLogNotesError] = useState<string | null>(null);
@@ -117,13 +132,23 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
     event.preventDefault();
     const ok = await requestBoard(CREATE_KEY, "/api/tasks", {
       method: "POST",
-      body: { projectId, title, description },
+      body: { projectId, title, description, type: createType },
       fallbackError: "Failed to create task.",
     });
     if (!ok) return;
     setTitle("");
     setDescription("");
+    setCreateType(DEFAULT_TASK_TYPE);
     void refreshActiveSearch();
+  }
+
+  async function setTaskType(taskId: number, type: TaskType) {
+    const ok = await requestBoard(taskId, "/api/tasks", {
+      method: "PATCH",
+      body: { taskId, action: "set-type", type },
+      fallbackError: "Failed to change task type.",
+    });
+    if (ok) void refreshActiveSearch();
   }
 
   async function runAction(taskId: number, action: "complete" | "cancel" | "resume" | "hold") {
@@ -192,16 +217,18 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
    * server-rendered list.
    * ------------------------------------------------------------------ */
   const [searchInput, setSearchInput] = useState("");
-  const [activeSearch, setActiveSearch] = useState<string | null>(null);
+  const [typeFilter, setTypeFilter] = useState<TaskType | "all">("all");
+  const [activeFilters, setActiveFilters] = useState<BrowseFilters | null>(null);
   const [browse, setBrowse] = useState<TaskBrowse | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [browseError, setBrowseError] = useState<string | null>(null);
 
-  async function fetchTaskPage(term: string, cursor: string | null): Promise<TaskBrowse> {
+  async function fetchTaskPage(filters: BrowseFilters, cursor: string | null): Promise<TaskBrowse> {
     const params = new URLSearchParams();
     params.set("projectId", String(projectId));
     params.set("limit", String(TASK_PAGE_SIZE));
-    if (term) params.set("q", term);
+    if (filters.term) params.set("q", filters.term);
+    if (filters.type !== "all") params.set("type", filters.type);
     if (cursor) params.set("cursor", cursor);
     const response = await fetch(`/api/tasks?${params.toString()}`, { cache: "no-store" });
     if (!response.ok) {
@@ -211,24 +238,26 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
     return { tasks: data.tasks ?? [], nextCursor: data.nextCursor ?? null };
   }
 
-  function clearSearch() {
+  function clearFilters() {
     setSearchInput("");
-    setActiveSearch(null);
+    setTypeFilter("all");
+    setActiveFilters(null);
     setBrowse(null);
     setBrowseError(null);
   }
 
-  async function runSearch(term: string) {
-    const trimmed = term.trim();
-    if (!trimmed) {
-      clearSearch();
+  async function runBrowse(filters: BrowseFilters) {
+    const term = filters.term.trim();
+    if (!term && filters.type === "all") {
+      clearFilters();
       return;
     }
+    const applied: BrowseFilters = { term, type: filters.type };
     setBrowsing(true);
     setBrowseError(null);
     try {
-      setBrowse(await fetchTaskPage(trimmed, null));
-      setActiveSearch(trimmed);
+      setBrowse(await fetchTaskPage(applied, null));
+      setActiveFilters(applied);
     } catch (cause) {
       setBrowseError(cause instanceof Error ? cause.message : "Failed to load tasks.");
     } finally {
@@ -236,12 +265,21 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
     }
   }
 
+  async function runSearch(term: string) {
+    await runBrowse({ term, type: typeFilter });
+  }
+
+  function changeTypeFilter(next: TaskType | "all") {
+    setTypeFilter(next);
+    void runBrowse({ term: searchInput, type: next });
+  }
+
   async function loadMore() {
-    if (!browse?.nextCursor) return;
+    if (!browse?.nextCursor || !activeFilters) return;
     setBrowsing(true);
     setBrowseError(null);
     try {
-      const page = await fetchTaskPage(activeSearch ?? "", browse.nextCursor);
+      const page = await fetchTaskPage(activeFilters, browse.nextCursor);
       setBrowse({ tasks: [...browse.tasks, ...page.tasks], nextCursor: page.nextCursor });
     } catch (cause) {
       setBrowseError(cause instanceof Error ? cause.message : "Failed to load more tasks.");
@@ -251,13 +289,13 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
   }
 
   /**
-   * A successful mutation refreshed the server props; when a search is active
+   * A successful mutation refreshed the server props; when a filter is active
    * the rendered rows come from the client browse snapshot instead, so the
-   * search is re-issued to keep that snapshot honest.
+   * query is re-issued to keep that snapshot honest.
    */
   async function refreshActiveSearch() {
-    if (activeSearch !== null) {
-      await runSearch(activeSearch);
+    if (activeFilters) {
+      await runBrowse(activeFilters);
     }
   }
 
@@ -339,22 +377,54 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
                   <div className="p-4 space-y-3">
                     {dateTasks.map((task) => {
                       const isTaskCollapsed = collapsedTaskIds.has(task.id);
+                      const taskType = normalizeTaskType(task.type);
                       return (
                       <article key={task.id} className="rounded-xl border border-zinc-200/50 bg-white/70 p-4 backdrop-blur-sm transition-all hover:border-blue-300/50 hover:bg-white/90 hover:shadow-md dark:border-zinc-700/50 dark:bg-zinc-800/40 dark:hover:border-blue-500/30 dark:hover:bg-zinc-800/60">
-                        <button
-                          type="button"
-                          onClick={() => toggleTaskCollapse(task.id)}
-                          className="flex w-full items-center justify-between gap-3 text-left"
-                        >
-                          <p className="font-semibold text-zinc-800 dark:text-zinc-100">{task.title}</p>
-                          <svg
-                            className={`h-4 w-4 text-zinc-600 transition-transform ${isTaskCollapsed ? "" : "rotate-180"}`}
-                            fill="currentColor"
-                            viewBox="0 0 20 20"
+                        <div className="flex w-full items-center justify-between gap-3">
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <select
+                              aria-label={`Change type for ${task.title}`}
+                              title="Change task type"
+                              value={taskType}
+                              onChange={(event) =>
+                                void setTaskType(task.id, normalizeTaskType(event.target.value))
+                              }
+                              disabled={isBusy(task.id)}
+                              className={`shrink-0 cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide outline-none transition-colors focus-visible:ring-2 focus-visible:ring-blue-400 disabled:cursor-not-allowed disabled:opacity-50 ${TASK_TYPE_BADGE_CLASSES[taskType]}`}
+                            >
+                              {TASK_TYPES.map((candidate) => (
+                                <option
+                                  key={candidate}
+                                  value={candidate}
+                                  className="bg-white text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+                                >
+                                  {TASK_TYPE_LABELS[candidate]}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => toggleTaskCollapse(task.id)}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <p className="truncate font-semibold text-zinc-800 dark:text-zinc-100">{task.title}</p>
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleTaskCollapse(task.id)}
+                            aria-label={isTaskCollapsed ? "Expand task" : "Collapse task"}
+                            className="shrink-0 rounded-lg p-1 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700/50"
                           >
-                            <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-                          </svg>
-                        </button>
+                            <svg
+                              className={`h-4 w-4 transition-transform ${isTaskCollapsed ? "" : "rotate-180"}`}
+                              fill="currentColor"
+                              viewBox="0 0 20 20"
+                            >
+                              <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
+                            </svg>
+                          </button>
+                        </div>
 
                         {!isTaskCollapsed ? (
                           <>
@@ -522,12 +592,47 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
           </div>
           
           <div className="space-y-3">
+            <label htmlFor={`task-title-${projectId}`} className="sr-only">
+              Task title
+            </label>
             <input
+              id={`task-title-${projectId}`}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               placeholder="Task title"
               className="w-full rounded-xl border border-zinc-200/50 bg-white/50 px-4 py-3 text-zinc-900 outline-none transition-all focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100 dark:border-zinc-700/50 dark:bg-zinc-800/50 dark:text-zinc-100 dark:focus:border-blue-500 dark:focus:bg-zinc-800 dark:focus:ring-blue-900/30"
             />
+            <fieldset>
+              <legend className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                Type
+              </legend>
+              <div className="flex flex-wrap gap-2">
+                {TASK_TYPES.map((candidate) => {
+                  const active = createType === candidate;
+                  return (
+                    <label key={candidate} className="cursor-pointer" title={TASK_TYPE_HINTS[candidate]}>
+                      <input
+                        type="radio"
+                        name={`task-type-${projectId}`}
+                        value={candidate}
+                        checked={active}
+                        onChange={() => setCreateType(candidate)}
+                        className="peer sr-only"
+                      />
+                      <span
+                        className={`inline-flex items-center rounded-full border px-3 py-1.5 text-xs font-medium transition-all peer-focus-visible:ring-2 peer-focus-visible:ring-blue-400 peer-focus-visible:ring-offset-1 ${
+                          active
+                            ? TASK_TYPE_BADGE_CLASSES[candidate]
+                            : "border-zinc-200/60 bg-white/50 text-zinc-600 hover:bg-white dark:border-zinc-700/50 dark:bg-zinc-800/50 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                        }`}
+                      >
+                        {TASK_TYPE_LABELS[candidate]}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
             <div className="rounded-xl border border-zinc-200/50 bg-white/50 p-1 dark:border-zinc-700/50 dark:bg-zinc-800/50">
               <RichTextEditor
                                 value={description}
@@ -569,6 +674,27 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
             className="min-w-0 flex-1 rounded-xl border border-zinc-200/50 bg-white/50 px-3 py-2 text-sm text-zinc-900 outline-none transition-all placeholder:text-zinc-400 focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100 dark:border-zinc-700/50 dark:bg-zinc-800/50 dark:text-zinc-100 dark:focus:border-blue-500 dark:focus:bg-zinc-800 dark:focus:ring-blue-900/30"
             disabled={browsing}
           />
+          <label htmlFor={`task-type-filter-${projectId}`} className="sr-only">
+            Filter tasks by type
+          </label>
+          <select
+            id={`task-type-filter-${projectId}`}
+            value={typeFilter}
+            onChange={(event) =>
+              changeTypeFilter(
+                event.target.value === "all" ? "all" : normalizeTaskType(event.target.value),
+              )
+            }
+            disabled={browsing}
+            className="rounded-xl border border-zinc-200/50 bg-white/50 px-3 py-2 text-sm text-zinc-900 outline-none transition-all focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100 disabled:opacity-50 dark:border-zinc-700/50 dark:bg-zinc-800/50 dark:text-zinc-100 dark:focus:border-blue-500 dark:focus:bg-zinc-800 dark:focus:ring-blue-900/30"
+          >
+            <option value="all">All types</option>
+            {TASK_TYPES.map((candidate) => (
+              <option key={candidate} value={candidate}>
+                {TASK_TYPE_LABELS[candidate]}
+              </option>
+            ))}
+          </select>
           <button
             type="submit"
             disabled={browsing || !searchInput.trim()}
@@ -576,10 +702,10 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
           >
             Search
           </button>
-          {activeSearch !== null ? (
+          {activeFilters !== null || searchInput.trim() !== "" || typeFilter !== "all" ? (
             <button
               type="button"
-              onClick={clearSearch}
+              onClick={clearFilters}
               disabled={browsing}
               className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200/50 bg-white/50 px-4 py-2 text-sm font-medium text-zinc-700 transition-all hover:bg-white/80 dark:border-zinc-700/50 dark:bg-zinc-800/50 dark:text-zinc-300 dark:hover:bg-zinc-800/80 disabled:opacity-50"
             >
@@ -587,11 +713,14 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
             </button>
           ) : null}
         </form>
-        {browse ? (
+        {browse && activeFilters ? (
           <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-zinc-600 dark:text-zinc-400">
             <span>
               {browse.tasks.length} match{browse.tasks.length === 1 ? "" : "es"}
-              {activeSearch ? ` for “${activeSearch}”` : ""}
+              {activeFilters.term ? ` for “${activeFilters.term}”` : ""}
+              {activeFilters.type !== "all"
+                ? ` · ${TASK_TYPE_LABELS[activeFilters.type]}`
+                : ""}
             </span>
             {browse.nextCursor ? (
               <button
@@ -607,7 +736,7 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
         ) : null}
         {browse && browse.tasks.length === 0 && !browsing ? (
           <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">
-            No tasks in this project match the search.
+            No tasks in this project match the filter.
           </p>
         ) : null}
         {browseError ? (
@@ -617,14 +746,7 @@ export function TaskBoard({ projectId, tasks }: { projectId: number; tasks: Task
         ) : null}
       </div>
 
-      {error ? (
-        <div className="flex items-center gap-2 rounded-xl border border-red-200/50 bg-red-50/70 px-4 py-3 text-sm text-red-700 backdrop-blur-sm dark:border-red-800/30 dark:bg-red-900/20 dark:text-red-400">
-          <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          {error}
-        </div>
-      ) : null}
+      {error ? <StatusBanner tone="error">{error}</StatusBanner> : null}
 
       {renderTaskSection("In Progress", inProgress, false)}
       {renderTaskSection("On Hold / In Review", onHold, false)}

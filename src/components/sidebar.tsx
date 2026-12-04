@@ -20,7 +20,6 @@ interface SidebarProps {
   username?: string | null;
   /** Drawer visibility below md; ignored at md+ where the sidebar is docked. */
   open?: boolean;
-  isDesktop?: boolean;
 }
 
 interface Job {
@@ -83,7 +82,7 @@ function CloseIcon({ className }: { className?: string }) {
   );
 }
 
-export function Sidebar({ username, open = true, isDesktop = true }: SidebarProps) {
+export function Sidebar({ username, open = true }: SidebarProps) {
   const SIDEBAR_JOBS_CACHE_KEY = "sidebar-jobs-cache";
   const SIDEBAR_PROJECTS_CACHE_KEY = "sidebar-projects-cache";
   const pathname = usePathname();
@@ -225,15 +224,15 @@ export function Sidebar({ username, open = true, isDesktop = true }: SidebarProp
   }));
   const displayName = profileName || username || null;
 
-  // Closed drawer below md: `invisible` removes its tab stops from the DOM the
-  // instant it slides out, so nothing has to be unmounted (BG-02 safe).
-  const drawerHidden = !isDesktop && !open;
-
   return (
     <aside
       id={SIDEBAR_ID}
       aria-label="Sidebar"
-      aria-hidden={drawerHidden || undefined}
+      // RA-08: the closed drawer below `md` is hidden by CSS only — `invisible`
+      // takes the subtree out of the accessibility tree and the tab sequence, and
+      // `md:visible` puts it back for docked viewports. No `aria-hidden`: the
+      // breakpoint cannot be known during SSR, so a viewport-derived attribute was
+      // wrong in exactly the markup a screen reader would parse before hydration.
       className={`fixed left-0 top-14 z-55 flex h-[calc(100dvh-3.5rem)] w-64 flex-col border-r border-white/10 bg-slate-900/95 backdrop-blur-xl transition-transform duration-200 ease-out dark:bg-slate-950/95 md:top-0 md:h-screen md:z-40 ${
         open ? "visible translate-x-0" : "invisible -translate-x-full md:visible md:translate-x-0"
       }`}
@@ -242,7 +241,7 @@ export function Sidebar({ username, open = true, isDesktop = true }: SidebarProp
       <div className="flex h-16 items-center border-b border-white/10 px-6">
         <Link href="/dashboard" className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 shadow-lg ring-1 ring-white/20">
-            <Image src="/logo-new.svg" alt="GID Task Flow" width={22} height={22} className="h-5 w-5" />
+            <Image src="/logo-new.svg" alt="" width={22} height={22} className="h-5 w-5" />
           </div>
           <span className="text-lg font-bold text-white">GID Task Flow</span>
         </Link>
@@ -447,12 +446,12 @@ export function Sidebar({ username, open = true, isDesktop = true }: SidebarProp
           <Link
             href="/settings"
             className={`group flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition-all ${
-              pathname === "/settings"
+              pathname.startsWith("/settings")
                 ? "bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/30"
                 : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
             }`}
           >
-            <SettingsIcon className={`h-5 w-5 transition-colors ${pathname === "/settings" ? "text-emerald-400" : "text-slate-400 group-hover:text-slate-300"}`} />
+            <SettingsIcon className={`h-5 w-5 transition-colors ${pathname.startsWith("/settings") ? "text-emerald-400" : "text-slate-400 group-hover:text-slate-300"}`} />
             Settings
           </Link>
         </div>
@@ -610,9 +609,18 @@ export function SidebarLayout({
         />
       )}
 
-      <Sidebar username={username} open={navOpen} isDesktop={isDesktop} />
+      <Sidebar username={username} open={navOpen} />
       <GlobalBreakWidget />
-      <main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex-1 pt-14 outline-none md:pl-64 md:pt-0">
+      {/* RS-01/RS-02: `flex-1` alone keeps the CSS default `min-width: auto`, so the
+          shell refused to shrink below the min-content width of whatever the route
+          drew and the whole document scrolled horizontally at the md breakpoint
+          (1002px of page in a 768px viewport on the seeded dashboard). The matrix now
+          measures the drawn page, not the loading skeleton, so this is asserted. */}
+      <main
+        id={MAIN_CONTENT_ID}
+        tabIndex={-1}
+        className="min-w-0 flex-1 pt-14 outline-none md:pl-64 md:pt-0"
+      >
         {/* RS-04: the break widget is a bottom-right fixed overlay below md, so the
             last row of a short page sat underneath it and swallowed taps (the export
             button could not be clicked at 375px). Extra bottom padding on mobile keeps

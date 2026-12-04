@@ -182,6 +182,12 @@ describe("taskCreateSchema", () => {
     expect(taskCreateSchema.safeParse({ ...valid, startedAt: "2026-03-30" }).success).toBe(false);
     expect(taskCreateSchema.safeParse({ ...valid, isBreak: "yes" }).success).toBe(false);
   });
+
+  it("accepts an optional known type and rejects anything else", () => {
+    expect(taskCreateSchema.parse({ ...valid, type: "bug" }).type).toBe("bug");
+    expect(taskCreateSchema.parse(valid).type).toBeUndefined();
+    expect(taskCreateSchema.safeParse({ ...valid, type: "epic" }).success).toBe(false);
+  });
 });
 
 describe("taskActionSchema", () => {
@@ -190,6 +196,18 @@ describe("taskActionSchema", () => {
       expect(taskActionSchema.safeParse({ taskId: 1, action }).success).toBe(true);
     }
     expect(taskActionSchema.safeParse({ taskId: 1, action: "delete" }).success).toBe(false);
+  });
+
+  it("requires a known type when the action is set-type", () => {
+    expect(taskActionSchema.safeParse({ taskId: 1, action: "set-type", type: "chore" }).success).toBe(
+      true,
+    );
+    expect(taskActionSchema.safeParse({ taskId: 1, action: "set-type" }).success).toBe(false);
+    expect(taskActionSchema.safeParse({ taskId: 1, action: "set-type", type: "epic" }).success).toBe(
+      false,
+    );
+    // A type on a lifecycle action is harmless but not required.
+    expect(taskActionSchema.safeParse({ taskId: 1, action: "hold", type: "bug" }).success).toBe(true);
   });
 
   it("rejects non-positive or fractional taskId and over-long details/notes", () => {
@@ -513,6 +531,14 @@ describe("taskListQuerySchema / projectListQuerySchema", () => {
     }
     expect(taskListQuerySchema.safeParse({ status: "doing" }).success).toBe(false);
     expect(taskListQuerySchema.safeParse({ status: "IN_PROGRESS" }).success).toBe(false);
+  });
+
+  it("accepts only the enumerated task types in the listing filter", () => {
+    for (const type of ["issue", "bug", "improvement", "feature", "chore"] as const) {
+      expect(taskListQuerySchema.parse({ type })).toEqual({ type });
+    }
+    expect(taskListQuerySchema.safeParse({ type: "epic" }).success).toBe(false);
+    expect(taskListQuerySchema.safeParse({ type: "BUG" }).success).toBe(false);
   });
 
   it("coerces jobId and rejects nonsense ids", () => {

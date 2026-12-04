@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { TASK_TYPES } from "./task-types";
+
+export { TASK_TYPES } from "./task-types";
 
 export const loginSchema = z.object({
   username: z.string().trim().min(1),
@@ -36,22 +39,35 @@ export const jobUpdateSchema = z.object({
   workDays: z.array(z.number().int().min(1).max(7)).min(1).optional(),
 });
 
+/**
+ * GitHub-style work classification. Independent of `TaskStatus`: a task keeps
+ * its type through hold/resume/complete, and either field can change without
+ * the other. New tasks default to `issue`. `TASK_TYPES` itself lives in
+ * `./task-types` so client components can import the vocabulary without zod.
+ */
 export const taskCreateSchema = z.object({
   projectId: z.number().int().positive(),
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(2000).optional(),
+  type: z.enum(TASK_TYPES).optional(),
   startedAt: z.string().datetime().optional(),
   isBreak: z.boolean().optional(),
 });
 
-export const taskActionSchema = z.object({
-  taskId: z.number().int().positive(),
-  action: z.enum(["complete", "cancel", "resume", "hold", "log-notes"]),
-  details: z.string().trim().max(10000).optional(),
-  notes: z.string().trim().max(10000).optional(),
-  // elapsedSeconds is intentionally NOT accepted from clients: worked time is
-  // always computed server-side from business hours (SEC-05).
-});
+export const taskActionSchema = z
+  .object({
+    taskId: z.number().int().positive(),
+    action: z.enum(["complete", "cancel", "resume", "hold", "log-notes", "set-type"]),
+    type: z.enum(TASK_TYPES).optional(),
+    details: z.string().trim().max(10000).optional(),
+    notes: z.string().trim().max(10000).optional(),
+    // elapsedSeconds is intentionally NOT accepted from clients: worked time is
+    // always computed server-side from business hours (SEC-05).
+  })
+  .refine((value) => value.action !== "set-type" || value.type !== undefined, {
+    message: "type is required when action is set-type.",
+    path: ["type"],
+  });
 
 export const settingsSchema = z.object({
   workStart: hhmmSchema,
@@ -193,6 +209,7 @@ export const listQuerySchema = z.object({
 /** Server-side filter for `/api/tasks` besides the shared page params. */
 export const taskListQuerySchema = listQuerySchema.extend({
   status: z.enum(["in_progress", "on_hold", "completed", "cancelled"]).optional(),
+  type: z.enum(TASK_TYPES).optional(),
   jobId: z.coerce.number().int().positive().optional(),
 });
 
